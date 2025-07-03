@@ -13,6 +13,8 @@ jobs:
 
     steps:
     - uses: actions/checkout@v4
+      with:
+        submodules: recursive
 
     - name: Select Xcode version
       run: sudo xcode-select -s /Applications/Xcode_16.2.app/Contents/Developer
@@ -32,6 +34,74 @@ jobs:
           echo "Fixed Zip package URL"
         fi
 
+    - name: Check for whisper.cpp dependency
+      run: |
+        echo "Checking for whisper.cpp..."
+        if [ -d "whisper.cpp" ]; then
+          echo "Found whisper.cpp directory"
+          ls -la whisper.cpp/
+        else
+          echo "whisper.cpp not found, cloning..."
+          git clone https://github.com/ggerganov/whisper.cpp.git
+        fi
+
+    - name: Build whisper.cpp framework
+      run: |
+        cd whisper.cpp
+        echo "Building whisper.cpp for Apple platforms..."
+
+        # Create build directory
+        mkdir -p build-apple
+
+        # Build for macOS (x86_64 and arm64)
+        cmake -B build-apple \
+              -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+              -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DWHISPER_BUILD_TESTS=OFF \
+              -DWHISPER_BUILD_EXAMPLES=OFF
+
+        cmake --build build-apple --config Release
+
+        # Create XCFramework structure
+        mkdir -p build-apple/whisper.xcframework/macos-arm64_x86_64
+
+        # Copy the built library
+        cp build-apple/libwhisper.a build-apple/whisper.xcframework/macos-arm64_x86_64/
+
+        # Create Info.plist for XCFramework
+        cat > build-apple/whisper.xcframework/Info.plist << EOF
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+            <key>AvailableLibraries</key>
+            <array>
+                <dict>
+                    <key>LibraryIdentifier</key>
+                    <string>macos-arm64_x86_64</string>
+                    <key>LibraryPath</key>
+                    <string>libwhisper.a</string>
+                    <key>SupportedArchitectures</key>
+                    <array>
+                        <string>arm64</string>
+                        <string>x86_64</string>
+                    </array>
+                    <key>SupportedPlatform</key>
+                    <string>macos</string>
+                </dict>
+            </array>
+            <key>CFBundlePackageType</key>
+            <string>XFWK</string>
+            <key>XCFrameworkFormatVersion</key>
+            <string>1.0</string>
+        </dict>
+        </plist>
+        EOF
+
+        echo "Whisper.cpp framework built successfully"
+        ls -la build-apple/whisper.xcframework/
+
     - name: Install create-dmg
       run: brew install create-dmg
 
@@ -41,12 +111,15 @@ jobs:
     - name: List available schemes
       run: xcodebuild -project VoiceInk.xcodeproj -list
 
-    - name: Build VoiceInk (Simple Build First)
+    - name: Build VoiceInk (with code signing disabled)
       run: |
         xcodebuild -project VoiceInk.xcodeproj \
                    -scheme VoiceInk \
                    -configuration Release \
                    -derivedDataPath build/ \
+                   CODE_SIGN_IDENTITY="" \
+                   CODE_SIGNING_REQUIRED=NO \
+                   CODE_SIGNING_ALLOWED=NO \
                    build
 
     - name: Find built app
@@ -56,13 +129,16 @@ jobs:
         echo "Complete build directory structure:"
         find build/ -type d | head -20
 
-    - name: Archive VoiceInk
+    - name: Archive VoiceInk (with code signing disabled)
       run: |
         xcodebuild -project VoiceInk.xcodeproj \
                    -scheme VoiceInk \
                    -configuration Release \
                    -derivedDataPath build/ \
                    -archivePath build/VoiceInk.xcarchive \
+                   CODE_SIGN_IDENTITY="" \
+                   CODE_SIGNING_REQUIRED=NO \
+                   CODE_SIGNING_ALLOWED=NO \
                    archive
 
     - name: Check archive contents
