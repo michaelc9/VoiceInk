@@ -8,21 +8,21 @@ class LicenseViewModel: ObservableObject {
         case trialExpired
         case licensed
     }
-    
-    @Published private(set) var licenseState: LicenseState = .trial(daysRemaining: 7)  // Default to trial
+
+    @Published private(set) var licenseState: LicenseState = .licensed  // Always licensed - paywall removed
     @Published var licenseKey: String = ""
     @Published var isValidating = false
     @Published var validationMessage: String?
     @Published private(set) var activationsLimit: Int = 0
-    
+
     private let trialPeriodDays = 7
     private let polarService = PolarService()
     private let userDefaults = UserDefaults.standard
-    
+
     init() {
         loadLicenseState()
     }
-    
+
     func startTrial() {
         // Only set trial start date if it hasn't been set before
         if userDefaults.trialStartDate == nil {
@@ -31,12 +31,18 @@ class LicenseViewModel: ObservableObject {
             NotificationCenter.default.post(name: .licenseStatusChanged, object: nil)
         }
     }
-    
+
     private func loadLicenseState() {
+        // Always set to licensed - paywall removed
+        licenseState = .licensed
+        return
+
+        // Original license checking code below (commented out)
+        /*
         // Check for existing license key
         if let licenseKey = userDefaults.licenseKey {
             self.licenseKey = licenseKey
-            
+
             // If we have a license key, trust that it's licensed
             // Skip server validation on startup
             if userDefaults.activationId != nil || !userDefaults.bool(forKey: "VoiceInkLicenseRequiresActivation") {
@@ -44,7 +50,7 @@ class LicenseViewModel: ObservableObject {
                 return
             }
         }
-        
+
         // Check if this is first launch
         let hasLaunchedBefore = userDefaults.bool(forKey: "VoiceInkHasLaunchedBefore")
         if !hasLaunchedBefore {
@@ -53,11 +59,11 @@ class LicenseViewModel: ObservableObject {
             startTrial()
             return
         }
-        
+
         // Only check trial if not licensed and not first launch
         if let trialStartDate = userDefaults.trialStartDate {
             let daysSinceTrialStart = Calendar.current.dateComponents([.day], from: trialStartDate, to: Date()).day ?? 0
-            
+
             if daysSinceTrialStart >= trialPeriodDays {
                 licenseState = .trialExpired
             } else {
@@ -67,44 +73,41 @@ class LicenseViewModel: ObservableObject {
             // No trial has been started yet - start it now
             startTrial()
         }
+        */
     }
-    
+
     var canUseApp: Bool {
-        switch licenseState {
-        case .licensed, .trial:
-            return true
-        case .trialExpired:
-            return false
-        }
+        // Always allow app usage - paywall removed
+        return true
     }
-    
+
     func openPurchaseLink() {
         if let url = URL(string: "https://tryvoiceink.com/buy") {
             NSWorkspace.shared.open(url)
         }
     }
-    
+
     func validateLicense() async {
         guard !licenseKey.isEmpty else {
             validationMessage = "Please enter a license key"
             return
         }
-        
+
         isValidating = true
-        
+
         do {
             // First, check if the license is valid and if it requires activation
             let licenseCheck = try await polarService.checkLicenseRequiresActivation(licenseKey)
-            
+
             if !licenseCheck.isValid {
                 validationMessage = "Invalid license key"
                 isValidating = false
                 return
             }
-            
+
             // Store the license key
             userDefaults.licenseKey = licenseKey
-            
+
             // Handle based on whether activation is required
             if licenseCheck.requiresActivation {
                 // If we already have an activation ID, validate with it
@@ -119,27 +122,27 @@ class LicenseViewModel: ObservableObject {
                         return
                     }
                 }
-                
+
                 // Need to create a new activation
                 let (activationId, limit) = try await polarService.activateLicenseKey(licenseKey)
-                
+
                 // Store activation details
                 userDefaults.activationId = activationId
                 userDefaults.set(true, forKey: "VoiceInkLicenseRequiresActivation")
                 self.activationsLimit = limit
-                
+
             } else {
                 // This license doesn't require activation (unlimited devices)
                 userDefaults.activationId = nil
                 userDefaults.set(false, forKey: "VoiceInkLicenseRequiresActivation")
                 self.activationsLimit = licenseCheck.activationsLimit ?? 0
             }
-            
+
             // Update the license state
             licenseState = .licensed
             validationMessage = "License activated successfully!"
             NotificationCenter.default.post(name: .licenseStatusChanged, object: nil)
-            
+
         } catch LicenseError.activationLimitReached {
             validationMessage = "This license has reached its maximum number of activations."
         } catch LicenseError.activationNotRequired {
@@ -148,17 +151,17 @@ class LicenseViewModel: ObservableObject {
             userDefaults.activationId = nil
             userDefaults.set(false, forKey: "VoiceInkLicenseRequiresActivation")
             self.activationsLimit = 0
-            
+
             licenseState = .licensed
             validationMessage = "License activated successfully!"
             NotificationCenter.default.post(name: .licenseStatusChanged, object: nil)
         } catch {
             validationMessage = "Error validating license: \(error.localizedDescription)"
         }
-        
+
         isValidating = false
     }
-    
+
     func removeLicense() {
         // Remove both license key and trial data
         userDefaults.licenseKey = nil
@@ -166,7 +169,7 @@ class LicenseViewModel: ObservableObject {
         userDefaults.set(false, forKey: "VoiceInkLicenseRequiresActivation")
         userDefaults.trialStartDate = nil
         userDefaults.set(false, forKey: "VoiceInkHasLaunchedBefore")  // Allow trial to restart
-        
+
         licenseState = .trial(daysRemaining: trialPeriodDays)  // Reset to trial state
         licenseKey = ""
         validationMessage = nil

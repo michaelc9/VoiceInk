@@ -1,0 +1,107 @@
+name: Build macOS App
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Select Xcode version
+      run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+
+    - name: Install create-dmg
+      run: brew install create-dmg
+
+    - name: Resolve dependencies
+      run: |
+        cd VoiceInk.xcodeproj
+        xcodebuild -resolvePackageDependencies
+
+    - name: Build VoiceInk
+      run: |
+        xcodebuild -project VoiceInk.xcodeproj \
+                   -scheme VoiceInk \
+                   -configuration Release \
+                   -derivedDataPath build/ \
+                   -archivePath build/VoiceInk.xcarchive \
+                   archive
+
+    - name: Export App
+      run: |
+        xcodebuild -exportArchive \
+                   -archivePath build/VoiceInk.xcarchive \
+                   -exportPath build/export \
+                   -exportOptionsPlist exportOptions.plist || \
+        xcodebuild -exportArchive \
+                   -archivePath build/VoiceInk.xcarchive \
+                   -exportPath build/export \
+                   -exportFormat app
+
+    - name: Create exportOptions.plist (fallback)
+      if: failure()
+      run: |
+        cat > exportOptions.plist << EOF
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+            <key>method</key>
+            <string>development</string>
+            <key>teamID</key>
+            <string></string>
+        </dict>
+        </plist>
+        EOF
+
+    - name: Copy app from archive (fallback)
+      if: failure()
+      run: |
+        mkdir -p build/export
+        cp -R build/VoiceInk.xcarchive/Products/Applications/VoiceInk.app build/export/
+
+    - name: Create DMG
+      run: |
+        APP_PATH="build/export/VoiceInk.app"
+        if [ ! -d "$APP_PATH" ]; then
+          # Try to find the app in different locations
+          APP_PATH=$(find build/ -name "VoiceInk.app" -type d | head -1)
+        fi
+
+        if [ -d "$APP_PATH" ]; then
+          echo "Found app at: $APP_PATH"
+          create-dmg \
+            --volname "VoiceInk" \
+            --volicon "$APP_PATH/Contents/Resources/AppIcon.icns" \
+            --window-pos 200 120 \
+            --window-size 800 400 \
+            --icon-size 100 \
+            --icon "VoiceInk.app" 200 190 \
+            --hide-extension "VoiceInk.app" \
+            --app-drop-link 600 185 \
+            "VoiceInk.dmg" \
+            "$APP_PATH"
+        else
+          echo "Could not find VoiceInk.app"
+          find build/ -name "*.app" -type d
+          exit 1
+        fi
+
+    - name: Upload DMG
+      uses: actions/upload-artifact@v4
+      with:
+        name: VoiceInk-DMG
+        path: VoiceInk.dmg
+
+    - name: Upload App Bundle
+      uses: actions/upload-artifact@v4
+      with:
+        name: VoiceInk-App
+        path: build/export/VoiceInk.app
