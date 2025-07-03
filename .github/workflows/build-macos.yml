@@ -24,6 +24,14 @@ jobs:
         echo "Looking for Xcode project:"
         find . -name "*.xcodeproj" -o -name "*.xcworkspace"
 
+    - name: Fix Zip package URL
+      run: |
+        # Fix the incorrect Zip package URL in project.pbxproj
+        if [ -f "VoiceInk.xcodeproj/project.pbxproj" ]; then
+          sed -i '' 's|https://github.com/marmelroy/Zip?tab=readme-ov-file|https://github.com/marmelroy/Zip|g' VoiceInk.xcodeproj/project.pbxproj
+          echo "Fixed Zip package URL"
+        fi
+
     - name: Install create-dmg
       run: brew install create-dmg
 
