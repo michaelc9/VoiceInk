@@ -53,21 +53,44 @@ jobs:
         # Create build directory
         mkdir -p build-apple
 
-        # Build for macOS (x86_64 and arm64)
+        # Build for macOS (x86_64 and arm64) - Force static library
         cmake -B build-apple \
               -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
               -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
               -DCMAKE_BUILD_TYPE=Release \
               -DWHISPER_BUILD_TESTS=OFF \
-              -DWHISPER_BUILD_EXAMPLES=OFF
+              -DWHISPER_BUILD_EXAMPLES=OFF \
+              -DBUILD_SHARED_LIBS=OFF
 
         cmake --build build-apple --config Release
+
+        # Check what was actually built
+        echo "Listing build output:"
+        find build-apple -name "*whisper*" -type f
+        find build-apple -name "*.a" -type f
+        find build-apple -name "*.dylib" -type f
 
         # Create XCFramework structure
         mkdir -p build-apple/whisper.xcframework/macos-arm64_x86_64
 
-        # Copy the built library
-        cp build-apple/libwhisper.a build-apple/whisper.xcframework/macos-arm64_x86_64/
+        # Find and copy the correct library file
+        WHISPER_LIB=$(find build-apple -name "*whisper*.a" | head -1)
+        if [ -z "$WHISPER_LIB" ]; then
+          # If no .a file, try .dylib
+          WHISPER_LIB=$(find build-apple -name "*whisper*.dylib" | head -1)
+          if [ -n "$WHISPER_LIB" ]; then
+            echo "Using dylib: $WHISPER_LIB"
+            cp "$WHISPER_LIB" build-apple/whisper.xcframework/macos-arm64_x86_64/libwhisper.dylib
+            LIB_PATH="libwhisper.dylib"
+          else
+            echo "ERROR: No whisper library found!"
+            exit 1
+          fi
+        else
+          echo "Using static library: $WHISPER_LIB"
+          cp "$WHISPER_LIB" build-apple/whisper.xcframework/macos-arm64_x86_64/libwhisper.a
+          LIB_PATH="libwhisper.a"
+        fi
 
         # Create Info.plist for XCFramework
         cat > build-apple/whisper.xcframework/Info.plist << EOF
@@ -81,7 +104,7 @@ jobs:
                     <key>LibraryIdentifier</key>
                     <string>macos-arm64_x86_64</string>
                     <key>LibraryPath</key>
-                    <string>libwhisper.a</string>
+                    <string>$LIB_PATH</string>
                     <key>SupportedArchitectures</key>
                     <array>
                         <string>arm64</string>
@@ -101,6 +124,7 @@ jobs:
 
         echo "Whisper.cpp framework built successfully"
         ls -la build-apple/whisper.xcframework/
+        ls -la build-apple/whisper.xcframework/macos-arm64_x86_64/
 
     - name: Install create-dmg
       run: brew install create-dmg
