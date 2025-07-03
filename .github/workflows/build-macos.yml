@@ -17,15 +17,38 @@ jobs:
     - name: Select Xcode version
       run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
 
+    - name: List project structure
+      run: |
+        echo "Repository contents:"
+        ls -la
+        echo "Looking for Xcode project:"
+        find . -name "*.xcodeproj" -o -name "*.xcworkspace"
+
     - name: Install create-dmg
       run: brew install create-dmg
 
     - name: Resolve dependencies
-      run: |
-        cd VoiceInk.xcodeproj
-        xcodebuild -resolvePackageDependencies
+      run: xcodebuild -resolvePackageDependencies -project VoiceInk.xcodeproj
 
-    - name: Build VoiceInk
+    - name: List available schemes
+      run: xcodebuild -project VoiceInk.xcodeproj -list
+
+    - name: Build VoiceInk (Simple Build First)
+      run: |
+        xcodebuild -project VoiceInk.xcodeproj \
+                   -scheme VoiceInk \
+                   -configuration Release \
+                   -derivedDataPath build/ \
+                   build
+
+    - name: Find built app
+      run: |
+        echo "Looking for built app:"
+        find build/ -name "*.app" -type d || echo "No .app found"
+        echo "Complete build directory structure:"
+        find build/ -type d | head -20
+
+    - name: Archive VoiceInk
       run: |
         xcodebuild -project VoiceInk.xcodeproj \
                    -scheme VoiceInk \
@@ -34,65 +57,64 @@ jobs:
                    -archivePath build/VoiceInk.xcarchive \
                    archive
 
-    - name: Export App
+    - name: Check archive contents
       run: |
-        xcodebuild -exportArchive \
-                   -archivePath build/VoiceInk.xcarchive \
-                   -exportPath build/export \
-                   -exportOptionsPlist exportOptions.plist || \
-        xcodebuild -exportArchive \
-                   -archivePath build/VoiceInk.xcarchive \
-                   -exportPath build/export \
-                   -exportFormat app
+        echo "Archive contents:"
+        find build/VoiceInk.xcarchive -name "*.app" -type d || echo "No .app in archive"
+        ls -la build/VoiceInk.xcarchive/Products/ || echo "No Products directory"
 
-    - name: Create exportOptions.plist (fallback)
-      if: failure()
-      run: |
-        cat > exportOptions.plist << EOF
-        <?xml version="1.0" encoding="UTF-8"?>
-        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-        <plist version="1.0">
-        <dict>
-            <key>method</key>
-            <string>development</string>
-            <key>teamID</key>
-            <string></string>
-        </dict>
-        </plist>
-        EOF
-
-    - name: Copy app from archive (fallback)
-      if: failure()
+    - name: Export or Copy App
       run: |
         mkdir -p build/export
-        cp -R build/VoiceInk.xcarchive/Products/Applications/VoiceInk.app build/export/
+
+        # Try to find the app in the archive
+        APP_IN_ARCHIVE=$(find build/VoiceInk.xcarchive -name "VoiceInk.app" -type d | head -1)
+
+        if [ -n "$APP_IN_ARCHIVE" ] && [ -d "$APP_IN_ARCHIVE" ]; then
+          echo "Found app in archive at: $APP_IN_ARCHIVE"
+          cp -R "$APP_IN_ARCHIVE" build/export/
+        else
+          echo "App not found in archive, looking in build directory"
+          APP_IN_BUILD=$(find build/ -name "VoiceInk.app" -type d | grep -v xcarchive | head -1)
+          if [ -n "$APP_IN_BUILD" ] && [ -d "$APP_IN_BUILD" ]; then
+            echo "Found app in build at: $APP_IN_BUILD"
+            cp -R "$APP_IN_BUILD" build/export/
+          else
+            echo "ERROR: Could not find VoiceInk.app anywhere"
+            echo "All .app files found:"
+            find build/ -name "*.app" -type d
+            exit 1
+          fi
+        fi
+
+    - name: Verify app copy
+      run: |
+        if [ -d "build/export/VoiceInk.app" ]; then
+          echo "Successfully copied app to build/export/"
+          ls -la build/export/VoiceInk.app/Contents/
+        else
+          echo "ERROR: App not found in export directory"
+          ls -la build/export/
+          exit 1
+        fi
 
     - name: Create DMG
       run: |
         APP_PATH="build/export/VoiceInk.app"
-        if [ ! -d "$APP_PATH" ]; then
-          # Try to find the app in different locations
-          APP_PATH=$(find build/ -name "VoiceInk.app" -type d | head -1)
-        fi
 
-        if [ -d "$APP_PATH" ]; then
-          echo "Found app at: $APP_PATH"
-          create-dmg \
-            --volname "VoiceInk" \
-            --volicon "$APP_PATH/Contents/Resources/AppIcon.icns" \
-            --window-pos 200 120 \
-            --window-size 800 400 \
-            --icon-size 100 \
-            --icon "VoiceInk.app" 200 190 \
-            --hide-extension "VoiceInk.app" \
-            --app-drop-link 600 185 \
-            "VoiceInk.dmg" \
-            "$APP_PATH"
-        else
-          echo "Could not find VoiceInk.app"
-          find build/ -name "*.app" -type d
-          exit 1
-        fi
+        create-dmg \
+          --volname "VoiceInk" \
+          --window-pos 200 120 \
+          --window-size 800 400 \
+          --icon-size 100 \
+          --icon "VoiceInk.app" 200 190 \
+          --hide-extension "VoiceInk.app" \
+          --app-drop-link 600 185 \
+          "VoiceInk.dmg" \
+          "$APP_PATH" || {
+            echo "create-dmg failed, creating simple DMG"
+            hdiutil create -volname "VoiceInk" -srcfolder "$APP_PATH" -ov -format UDZO "VoiceInk.dmg"
+          }
 
     - name: Upload DMG
       uses: actions/upload-artifact@v4
