@@ -47,14 +47,17 @@ jobs:
 
     - name: Build whisper.cpp framework
       run: |
-        cd whisper.cpp
+        echo "Current working directory:"
+        pwd
         echo "Building whisper.cpp for Apple platforms..."
 
-        # Create build directory
-        mkdir -p build-apple
+        # Create the expected XCFramework directory structure that Xcode is looking for
+        mkdir -p whisper.cpp/build-apple/whisper.xcframework/macos-arm64_x86_64
+
+        cd whisper.cpp
 
         # Build for macOS (x86_64 and arm64) - Force static library
-        cmake -B build-apple \
+        cmake -B build-temp \
               -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
               -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
               -DCMAKE_BUILD_TYPE=Release \
@@ -62,22 +65,19 @@ jobs:
               -DWHISPER_BUILD_EXAMPLES=OFF \
               -DBUILD_SHARED_LIBS=OFF
 
-        cmake --build build-apple --config Release
+        cmake --build build-temp --config Release
 
         # Check what was actually built
         echo "Listing build output:"
-        find build-apple -name "*whisper*" -type f
-        find build-apple -name "*.a" -type f
-        find build-apple -name "*.dylib" -type f
-
-        # Create XCFramework structure
-        mkdir -p build-apple/whisper.xcframework/macos-arm64_x86_64
+        find build-temp -name "*whisper*" -type f
+        find build-temp -name "*.a" -type f
+        find build-temp -name "*.dylib" -type f
 
         # Find and copy the correct library file
-        WHISPER_LIB=$(find build-apple -name "*whisper*.a" | head -1)
+        WHISPER_LIB=$(find build-temp -name "*whisper*.a" | head -1)
         if [ -z "$WHISPER_LIB" ]; then
           # If no .a file, try .dylib
-          WHISPER_LIB=$(find build-apple -name "*whisper*.dylib" | head -1)
+          WHISPER_LIB=$(find build-temp -name "*whisper*.dylib" | head -1)
           if [ -n "$WHISPER_LIB" ]; then
             echo "Using dylib: $WHISPER_LIB"
             cp "$WHISPER_LIB" build-apple/whisper.xcframework/macos-arm64_x86_64/libwhisper.dylib
@@ -123,8 +123,21 @@ jobs:
         EOF
 
         echo "Whisper.cpp framework built successfully"
+        echo "XCFramework location: $(pwd)/build-apple/whisper.xcframework"
         ls -la build-apple/whisper.xcframework/
         ls -la build-apple/whisper.xcframework/macos-arm64_x86_64/
+
+        # Verify the expected path exists
+        cd ..
+        echo "Verifying expected path from project root:"
+        echo "Expected: $(pwd)/whisper.cpp/build-apple/whisper.xcframework"
+        if [ -d "whisper.cpp/build-apple/whisper.xcframework" ]; then
+          echo "✅ XCFramework found at expected location"
+          ls -la whisper.cpp/build-apple/whisper.xcframework/
+        else
+          echo "❌ XCFramework NOT found at expected location"
+          find . -name "whisper.xcframework" -type d
+        fi
 
     - name: Install create-dmg
       run: brew install create-dmg
