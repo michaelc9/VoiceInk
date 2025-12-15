@@ -1,119 +1,136 @@
 import Foundation
-import os
 
 enum AIProvider: String, CaseIterable {
+    case cerebras = "Cerebras"
     case groq = "GROQ"
-    case openAI = "OpenAI"
-    case deepSeek = "DeepSeek"
     case gemini = "Gemini"
     case anthropic = "Anthropic"
+    case openAI = "OpenAI"
     case openRouter = "OpenRouter"
     case mistral = "Mistral"
-    case ollama = "Ollama"
     case elevenLabs = "ElevenLabs"
     case deepgram = "Deepgram"
+    case soniox = "Soniox"
+    case ollama = "Ollama"
     case custom = "Custom"
     
     
     var baseURL: String {
         switch self {
+        case .cerebras:
+            return "https://api.cerebras.ai/v1/chat/completions"
         case .groq:
             return "https://api.groq.com/openai/v1/chat/completions"
-        case .openAI:
-            return "https://api.openai.com/v1/chat/completions"
-        case .deepSeek:
-            return "https://api.deepseek.com/v1/chat/completions"
         case .gemini:
-            return "https://generativelanguage.googleapis.com/v1beta/models"
+            return "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
         case .anthropic:
             return "https://api.anthropic.com/v1/messages"
+        case .openAI:
+            return "https://api.openai.com/v1/chat/completions"
         case .openRouter:
             return "https://openrouter.ai/api/v1/chat/completions"
         case .mistral:
             return "https://api.mistral.ai/v1/chat/completions"
         case .elevenLabs:
             return "https://api.elevenlabs.io/v1/speech-to-text"
-        case .ollama:
-            return UserDefaults.standard.string(forKey: "ollamaBaseURL") ?? "http://localhost:11434"
         case .deepgram:
             return "https://api.deepgram.com/v1/listen"
+        case .soniox:
+            return "https://api.soniox.com/v1"
+        case .ollama:
+            return UserDefaults.standard.string(forKey: "ollamaBaseURL") ?? "http://localhost:11434"
         case .custom:
             return UserDefaults.standard.string(forKey: "customProviderBaseURL") ?? ""
-        
         }
     }
     
     var defaultModel: String {
         switch self {
+        case .cerebras:
+            return "gpt-oss-120b"
         case .groq:
-            return "llama-3.3-70b-versatile"
-        case .openAI:
-            return "gpt-4.1-mini"
-        case .deepSeek:
-            return "deepseek-chat"
+            return "openai/gpt-oss-120b"
         case .gemini:
-            return "gemini-2.5-pro"
+            return "gemini-2.5-flash-lite"
         case .anthropic:
-            return "claude-sonnet-4-0"
+            return "claude-sonnet-4-5"
+        case .openAI:
+            return "gpt-5.1"
         case .mistral:
             return "mistral-large-latest"
         case .elevenLabs:
             return "scribe_v1"
-        case .ollama:
-            return UserDefaults.standard.string(forKey: "ollamaSelectedModel") ?? "mistral"
         case .deepgram:
             return "whisper-1"
+        case .soniox:
+            return "stt-async-v3"
+        case .ollama:
+            return UserDefaults.standard.string(forKey: "ollamaSelectedModel") ?? "mistral"
         case .custom:
             return UserDefaults.standard.string(forKey: "customProviderModel") ?? ""
         case .openRouter:
-            return "openai/gpt-4o"
+            return "openai/gpt-oss-120b"
         }
     }
     
     var availableModels: [String] {
         switch self {
+        case .cerebras:
+            return [
+                "gpt-oss-120b",
+                "llama-3.1-8b",
+                "llama-4-scout-17b-16e-instruct",
+                "llama-3.3-70b",
+                "qwen-3-32b",
+                "qwen-3-235b-a22b-instruct-2507"
+            ]
         case .groq:
             return [
+                "llama-3.1-8b-instant",
                 "llama-3.3-70b-versatile",
-                "llama-3.1-8b-instant"
-            ]
-        case .openAI:
-            return [
-                "gpt-4.1",
-                "gpt-4.1-mini"
-            ]
-        case .deepSeek:
-            return [
-                "deepseek-chat",
-                "deepseek-reasoner"
+                "moonshotai/kimi-k2-instruct-0905",
+                "qwen/qwen3-32b",
+                "meta-llama/llama-4-maverick-17b-128e-instruct",
+                "openai/gpt-oss-120b",
+                "openai/gpt-oss-20b"
             ]
         case .gemini:
             return [
+                "gemini-3-pro-preview",
                 "gemini-2.5-pro",
                 "gemini-2.5-flash",
-                "gemini-2.0-flash",
-                "gemini-2.0-flash-lite"
+                "gemini-2.5-flash-lite",
+                "gemini-2.0-flash-001"
             ]
         case .anthropic:
             return [
-                "claude-opus-4-0",
-                "claude-sonnet-4-0",
-                "claude-3-7-sonnet-latest",
-                "claude-3-5-haiku-latest",
-                "claude-3-5-sonnet-latest"
+                "claude-opus-4-5",
+                "claude-sonnet-4-5",
+                "claude-haiku-4-5"
+            ]
+        case .openAI:
+            return [
+                "gpt-5.1",
+                "gpt-5-mini",
+                "gpt-5-nano",
+                "gpt-4.1",
+                "gpt-4.1-mini"
             ]
         case .mistral:
             return [
                 "mistral-large-latest",
+                "mistral-medium-latest",
                 "mistral-small-latest",
                 "mistral-saba-latest"
             ]
         case .elevenLabs:
             return ["scribe_v1", "scribe_v1_experimental"]
-        case .ollama:
-            return []
         case .deepgram:
             return ["whisper-1"]
+        case .soniox:
+            return ["stt-async-v3"]
+        case .ollama:
+            return []
         case .custom:
             return []
         case .openRouter:
@@ -132,8 +149,6 @@ enum AIProvider: String, CaseIterable {
 }
 
 class AIService: ObservableObject {
-    private let logger = Logger(subsystem: "com.prakashjoshipax.voiceink", category: "AIService")
-    
     @Published var apiKey: String = ""
     @Published var isAPIKeyValid: Bool = false
     @Published var customBaseURL: String = UserDefaults.standard.string(forKey: "customProviderBaseURL") ?? "" {
@@ -167,6 +182,7 @@ class AIService: ObservableObject {
                     }
                 }
             }
+            NotificationCenter.default.post(name: .AppSettingsDidChange, object: nil)
         }
     }
     
@@ -257,15 +273,16 @@ class AIService: ObservableObject {
         }
         
         objectWillChange.send()
+        NotificationCenter.default.post(name: .AppSettingsDidChange, object: nil)
     }
     
-    func saveAPIKey(_ key: String, completion: @escaping (Bool) -> Void) {
+    func saveAPIKey(_ key: String, completion: @escaping (Bool, String?) -> Void) {
         guard selectedProvider.requiresAPIKey else {
-            completion(true)
+            completion(true, nil)
             return
         }
         
-        verifyAPIKey(key) { [weak self] isValid in
+        verifyAPIKey(key) { [weak self] isValid, errorMessage in
             guard let self = self else { return }
             DispatchQueue.main.async {
                 if isValid {
@@ -276,32 +293,34 @@ class AIService: ObservableObject {
                 } else {
                     self.isAPIKeyValid = false
                 }
-                completion(isValid)
+                completion(isValid, errorMessage)
             }
         }
     }
     
-    func verifyAPIKey(_ key: String, completion: @escaping (Bool) -> Void) {
+    func verifyAPIKey(_ key: String, completion: @escaping (Bool, String?) -> Void) {
         guard selectedProvider.requiresAPIKey else {
-            completion(true)
+            completion(true, nil)
             return
         }
         
         switch selectedProvider {
-        case .gemini:
-            verifyGeminiAPIKey(key, completion: completion)
         case .anthropic:
             verifyAnthropicAPIKey(key, completion: completion)
         case .elevenLabs:
             verifyElevenLabsAPIKey(key, completion: completion)
         case .deepgram:
             verifyDeepgramAPIKey(key, completion: completion)
+        case .mistral:
+            verifyMistralAPIKey(key, completion: completion)
+        case .soniox:
+            verifySonioxAPIKey(key, completion: completion)
         default:
             verifyOpenAICompatibleAPIKey(key, completion: completion)
         }
     }
     
-    private func verifyOpenAICompatibleAPIKey(_ key: String, completion: @escaping (Bool) -> Void) {
+    private func verifyOpenAICompatibleAPIKey(_ key: String, completion: @escaping (Bool, String?) -> Void) {
         let url = URL(string: selectedProvider.baseURL)!
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -312,27 +331,36 @@ class AIService: ObservableObject {
             "model": currentModel,
             "messages": [
                 ["role": "user", "content": "test"]
-            ],
-            "max_tokens": 1
+            ]
         ]
         
         request.httpBody = try? JSONSerialization.data(withJSONObject: testBody)
         
         URLSession.shared.dataTask(with: request) { data, response, error in
             if let error = error {
-                completion(false)
+                completion(false, error.localizedDescription)
                 return
             }
             
             if let httpResponse = response as? HTTPURLResponse {
-                completion(httpResponse.statusCode == 200)
+                let isValid = httpResponse.statusCode == 200
+                
+                if !isValid {
+                    if let data = data, let responseString = String(data: data, encoding: .utf8) {
+                        completion(false, responseString)
+                    } else {
+                        completion(false, nil)
+                    }
+                } else {
+                    completion(true, nil)
+                }
             } else {
-                completion(false)
+                completion(false, nil)
             }
         }.resume()
     }
     
-    private func verifyAnthropicAPIKey(_ key: String, completion: @escaping (Bool) -> Void) {
+    private func verifyAnthropicAPIKey(_ key: String, completion: @escaping (Bool, String?) -> Void) {
         let url = URL(string: selectedProvider.baseURL)!
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -353,84 +381,77 @@ class AIService: ObservableObject {
         
         URLSession.shared.dataTask(with: request) { data, response, error in
             if let error = error {
-                completion(false)
+                completion(false, error.localizedDescription)
                 return
             }
             
             if let httpResponse = response as? HTTPURLResponse {
-                completion(httpResponse.statusCode == 200)
+                if httpResponse.statusCode == 200 {
+                    completion(true, nil)
+                } else {
+                    if let data = data, let responseString = String(data: data, encoding: .utf8) {
+                        completion(false, responseString)
+                    } else {
+                        completion(false, nil)
+                    }
+                }
             } else {
-                completion(false)
+                completion(false, nil)
             }
         }.resume()
     }
     
-    private func verifyGeminiAPIKey(_ key: String, completion: @escaping (Bool) -> Void) {
-        let baseEndpoint = "https://generativelanguage.googleapis.com/v1beta/models"
-        let model = currentModel
-        let fullURL = "\(baseEndpoint)/\(model):generateContent"
-        
-        var urlComponents = URLComponents(string: fullURL)!
-        urlComponents.queryItems = [URLQueryItem(name: "key", value: key)]
-        
-        guard let url = urlComponents.url else {
-            completion(false)
-            return
-        }
-        
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.addValue("application/json", forHTTPHeaderField: "Content-Type")
-        
-        let testBody: [String: Any] = [
-            "contents": [
-                [
-                    "parts": [
-                        ["text": "test"]
-                    ]
-                ]
-            ]
-        ]
-        
-        request.httpBody = try? JSONSerialization.data(withJSONObject: testBody)
-        
-        URLSession.shared.dataTask(with: request) { data, response, error in
-            if let error = error {
-                completion(false)
-                return
-            }
-            
-            if let httpResponse = response as? HTTPURLResponse {
-                completion(httpResponse.statusCode == 200)
-            } else {
-                completion(false)
-            }
-        }.resume()
-    }
-    
-    private func verifyElevenLabsAPIKey(_ key: String, completion: @escaping (Bool) -> Void) {
+    private func verifyElevenLabsAPIKey(_ key: String, completion: @escaping (Bool, String?) -> Void) {
         let url = URL(string: "https://api.elevenlabs.io/v1/user")!
+
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.addValue("application/json", forHTTPHeaderField: "Content-Type")
         request.addValue(key, forHTTPHeaderField: "xi-api-key")
+
+        URLSession.shared.dataTask(with: request) { data, response, _ in
+            let isValid = (response as? HTTPURLResponse)?.statusCode == 200
+
+            if let data = data, let body = String(data: data, encoding: .utf8) {
+                if !isValid {
+                    completion(false, body)
+                    return
+                }
+            }
+
+            completion(isValid, nil)
+        }.resume()
+    }
+    
+    private func verifyMistralAPIKey(_ key: String, completion: @escaping (Bool, String?) -> Void) {
+        let url = URL(string: "https://api.mistral.ai/v1/models")!
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.addValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         
-        URLSession.shared.dataTask(with: request) { _, response, error in
+        URLSession.shared.dataTask(with: request) { data, response, error in
             if let error = error {
-                self.logger.error("ElevenLabs API key verification failed: \(error.localizedDescription)")
-                completion(false)
+                completion(false, error.localizedDescription)
                 return
             }
             
             if let httpResponse = response as? HTTPURLResponse {
-                completion(httpResponse.statusCode == 200)
+                if httpResponse.statusCode == 200 {
+                    completion(true, nil)
+                } else {
+                    if let data = data, let body = String(data: data, encoding: .utf8) {
+                        completion(false, body)
+                    } else {
+                        completion(false, nil)
+                    }
+                }
             } else {
-                completion(false)
+                completion(false, nil)
             }
         }.resume()
     }
-    
-    private func verifyDeepgramAPIKey(_ key: String, completion: @escaping (Bool) -> Void) {
+
+    private func verifyDeepgramAPIKey(_ key: String, completion: @escaping (Bool, String?) -> Void) {
         let url = URL(string: "https://api.deepgram.com/v1/auth/token")!
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
@@ -438,15 +459,54 @@ class AIService: ObservableObject {
         
         URLSession.shared.dataTask(with: request) { data, response, error in
             if let error = error {
-                self.logger.error("Deepgram API key verification failed: \(error.localizedDescription)")
-                completion(false)
+                completion(false, error.localizedDescription)
                 return
             }
             
             if let httpResponse = response as? HTTPURLResponse {
-                completion(httpResponse.statusCode == 200)
+                if httpResponse.statusCode == 200 {
+                    completion(true, nil)
+                } else {
+                    if let data = data, let responseString = String(data: data, encoding: .utf8) {
+                        completion(false, responseString)
+                    } else {
+                        completion(false, nil)
+                    }
+                }
             } else {
-                completion(false)
+                completion(false, nil)
+            }
+        }.resume()
+    }
+    
+    private func verifySonioxAPIKey(_ key: String, completion: @escaping (Bool, String?) -> Void) {
+        guard let url = URL(string: "https://api.soniox.com/v1/files") else {
+            completion(false, nil)
+            return
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.addValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        request.addValue("application/json", forHTTPHeaderField: "Accept")
+        
+        URLSession.shared.dataTask(with: request) { data, response, error in
+            if let error = error {
+                completion(false, error.localizedDescription)
+                return
+            }
+            
+            if let httpResponse = response as? HTTPURLResponse {
+                if httpResponse.statusCode == 200 {
+                    completion(true, nil)
+                } else {
+                    if let data = data, let responseString = String(data: data, encoding: .utf8) {
+                        completion(false, responseString)
+                    } else {
+                        completion(false, nil)
+                    }
+                }
+            } else {
+                completion(false, nil)
             }
         }.resume()
     }
@@ -476,13 +536,10 @@ class AIService: ObservableObject {
     }
     
     func enhanceWithOllama(text: String, systemPrompt: String) async throws -> String {
-        logger.notice("🔄 Sending transcription to Ollama for enhancement (model: \(self.ollamaService.selectedModel))")
         do {
             let result = try await ollamaService.enhance(text, withSystemPrompt: systemPrompt)
-            logger.notice("✅ Ollama enhancement completed successfully (\(result.count) characters)")
             return result
         } catch {
-            logger.notice("❌ Ollama enhancement failed: \(error.localizedDescription)")
             throw error
         }
     }
@@ -507,7 +564,6 @@ class AIService: ObservableObject {
             let (data, response) = try await URLSession.shared.data(for: request)
             
             guard let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else {
-                logger.error("Failed to fetch OpenRouter models: Invalid HTTP response")
                 await MainActor.run { 
                     self.openRouterModels = []
                     self.saveOpenRouterModels()
@@ -518,7 +574,6 @@ class AIService: ObservableObject {
             
             guard let jsonResponse = try? JSONSerialization.jsonObject(with: data) as? [String: Any], 
                   let dataArray = jsonResponse["data"] as? [[String: Any]] else {
-                logger.error("Failed to parse OpenRouter models JSON")
                 await MainActor.run { 
                     self.openRouterModels = []
                     self.saveOpenRouterModels()
@@ -536,10 +591,8 @@ class AIService: ObservableObject {
                 }
                 self.objectWillChange.send()
             }
-            logger.info("Successfully fetched \(models.count) OpenRouter models.")
             
         } catch {
-            logger.error("Error fetching OpenRouter models: \(error.localizedDescription)")
             await MainActor.run { 
                 self.openRouterModels = []
                 self.saveOpenRouterModels()
@@ -550,7 +603,4 @@ class AIService: ObservableObject {
     }
 }
 
-extension Notification.Name {
-    static let aiProviderKeyChanged = Notification.Name("aiProviderKeyChanged")
-} 
 

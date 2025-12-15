@@ -47,6 +47,7 @@ class LicenseViewModel: ObservableObject {
             // Skip server validation on startup
             if userDefaults.activationId != nil || !userDefaults.bool(forKey: "VoiceInkLicenseRequiresActivation") {
                 licenseState = .licensed
+                activationsLimit = userDefaults.activationsLimit
                 return
             }
         }
@@ -136,6 +137,14 @@ class LicenseViewModel: ObservableObject {
                 userDefaults.activationId = nil
                 userDefaults.set(false, forKey: "VoiceInkLicenseRequiresActivation")
                 self.activationsLimit = licenseCheck.activationsLimit ?? 0
+                userDefaults.activationsLimit = licenseCheck.activationsLimit ?? 0
+                
+                // Update the license state for unlimited license
+                licenseState = .licensed
+                validationMessage = "License validated successfully!"
+                NotificationCenter.default.post(name: .licenseStatusChanged, object: nil)
+                isValidating = false
+                return
             }
 
             // Update the license state
@@ -156,7 +165,7 @@ class LicenseViewModel: ObservableObject {
             validationMessage = "License activated successfully!"
             NotificationCenter.default.post(name: .licenseStatusChanged, object: nil)
         } catch {
-            validationMessage = "Error validating license: \(error.localizedDescription)"
+            validationMessage = error.localizedDescription
         }
 
         isValidating = false
@@ -173,19 +182,22 @@ class LicenseViewModel: ObservableObject {
         licenseState = .trial(daysRemaining: trialPeriodDays)  // Reset to trial state
         licenseKey = ""
         validationMessage = nil
+        activationsLimit = 0
         NotificationCenter.default.post(name: .licenseStatusChanged, object: nil)
         loadLicenseState()
     }
 }
 
-extension Notification.Name {
-    static let licenseStatusChanged = Notification.Name("licenseStatusChanged")
-}
 
 // Add UserDefaults extensions for storing activation ID
 extension UserDefaults {
     var activationId: String? {
         get { string(forKey: "VoiceInkActivationId") }
         set { set(newValue, forKey: "VoiceInkActivationId") }
+    }
+    
+    var activationsLimit: Int {
+        get { integer(forKey: "VoiceInkActivationsLimit") }
+        set { set(newValue, forKey: "VoiceInkActivationsLimit") }
     }
 }

@@ -3,7 +3,6 @@ import Cocoa
 import KeyboardShortcuts
 import LaunchAtLogin
 import AVFoundation
-// Additional imports for Settings components
 
 struct SettingsView: View {
     @EnvironmentObject private var updaterViewModel: UpdaterViewModel
@@ -12,18 +11,26 @@ struct SettingsView: View {
     @EnvironmentObject private var whisperState: WhisperState
     @EnvironmentObject private var enhancementService: AIEnhancementService
     @StateObject private var deviceManager = AudioDeviceManager.shared
+    @ObservedObject private var soundManager = SoundManager.shared
     @ObservedObject private var mediaController = MediaController.shared
+    @ObservedObject private var playbackController = PlaybackController.shared
     @AppStorage("hasCompletedOnboarding") private var hasCompletedOnboarding = true
+    @AppStorage("autoUpdateCheck") private var autoUpdateCheck = true
+    @AppStorage("enableAnnouncements") private var enableAnnouncements = true
+    @AppStorage("restoreClipboardAfterPaste") private var restoreClipboardAfterPaste = false
+    @AppStorage("clipboardRestoreDelay") private var clipboardRestoreDelay = 1.5
     @State private var showResetOnboardingAlert = false
     @State private var currentShortcut = KeyboardShortcuts.getShortcut(for: .toggleMiniRecorder)
+    @State private var isCustomCancelEnabled = false
+    @State private var isCustomSoundsExpanded = false
+
     
     var body: some View {
         ScrollView {
             VStack(spacing: 24) {
-                // Hotkey Selection Section
                 SettingsSection(
                     icon: "command.circle",
-                    title: "VoiceInk Shortcut",
+                    title: "VoiceInk Shortcuts",
                     subtitle: "Choose how you want to trigger VoiceInk"
                 ) {
                     VStack(alignment: .leading, spacing: 18) {
@@ -33,7 +40,6 @@ struct SettingsView: View {
                             shortcutName: .toggleMiniRecorder
                         )
 
-                        // Hotkey 2 Configuration (Conditional)
                         if hotkeyManager.selectedHotkey2 != .none {
                             Divider()
                             hotkeyView(
@@ -47,7 +53,6 @@ struct SettingsView: View {
                             )
                         }
 
-                        // "Add another hotkey" button
                         if hotkeyManager.selectedHotkey1 != .none && hotkeyManager.selectedHotkey2 == .none {
                             HStack {
                                 Spacer()
@@ -60,44 +65,243 @@ struct SettingsView: View {
                                 .foregroundColor(.accentColor)
                             }
                         }
-                        
+
                         Text("Quick tap to start hands-free recording (tap again to stop). Press and hold for push-to-talk (release to stop recording).")
                             .font(.system(size: 12))
                             .foregroundColor(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
-                            .padding(.top, 8)
                     }
                 }
 
-                // Recording Feedback Section
+                SettingsSection(
+                    icon: "keyboard.badge.ellipsis",
+                    title: "Other App Shortcuts",
+                    subtitle: "Additional shortcuts for VoiceInk"
+                ) {
+                    VStack(alignment: .leading, spacing: 18) {
+                        // Paste Last Transcript (Original)
+                        HStack(spacing: 12) {
+                            Text("Paste Last Transcript(Original)")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundColor(.secondary)
+                            
+                            KeyboardShortcuts.Recorder(for: .pasteLastTranscription)
+                                .controlSize(.small)
+                            
+                            InfoTip(
+                                title: "Paste Last Transcript(Original)",
+                                message: "Shortcut for pasting the most recent transcription."
+                            )
+                            
+                            Spacer()
+                        }
+
+                        // Paste Last Transcript (Enhanced)
+                        HStack(spacing: 12) {
+                            Text("Paste Last Transcript(Enhanced)")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundColor(.secondary)
+                            
+                            KeyboardShortcuts.Recorder(for: .pasteLastEnhancement)
+                                .controlSize(.small)
+                            
+                            InfoTip(
+                                title: "Paste Last Transcript(Enhanced)",
+                                message: "Pastes the enhanced transcript if available, otherwise falls back to the original."
+                            )
+                            
+                            Spacer()
+                        }
+
+                        
+
+                        // Retry Last Transcription
+                        HStack(spacing: 12) {
+                            Text("Retry Last Transcription")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundColor(.secondary)
+
+                            KeyboardShortcuts.Recorder(for: .retryLastTranscription)
+                                .controlSize(.small)
+
+                            InfoTip(
+                                title: "Retry Last Transcription",
+                                message: "Re-transcribe the last recorded audio using the current model and copy the result."
+                            )
+
+                            Spacer()
+                        }
+
+                        Divider()
+
+                        
+                        
+                        // Custom Cancel Shortcut
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack(spacing: 8) {
+                                Toggle(isOn: $isCustomCancelEnabled.animation()) {
+                                    Text("Custom Cancel Shortcut")
+                                }
+                                .toggleStyle(.switch)
+                                .onChange(of: isCustomCancelEnabled) { _, newValue in
+                                    if !newValue {
+                                        KeyboardShortcuts.setShortcut(nil, for: .cancelRecorder)
+                                    }
+                                }
+                                
+                                InfoTip(
+                                    title: "Dismiss Recording",
+                                    message: "Shortcut for cancelling the current recording session. Default: double-tap Escape."
+                                )
+                            }
+                            
+                            if isCustomCancelEnabled {
+                                HStack(spacing: 12) {
+                                    Text("Cancel Shortcut")
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundColor(.secondary)
+                                    
+                                    KeyboardShortcuts.Recorder(for: .cancelRecorder)
+                                        .controlSize(.small)
+                                    
+                                    Spacer()
+                                }
+                                .padding(.leading, 16)
+                                .transition(.opacity.combined(with: .move(edge: .top)))
+                            }
+                        }
+
+                        Divider()
+
+                        // Middle-Click Toggle
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack(spacing: 8) {
+                                Toggle("Enable Middle-Click Toggle", isOn: $hotkeyManager.isMiddleClickToggleEnabled)
+                                    .toggleStyle(.switch)
+
+                                InfoTip(
+                                    title: "Middle-Click Toggle",
+                                    message: "Use middle mouse button to toggle VoiceInk recording."
+                                )
+                            }
+
+                            if hotkeyManager.isMiddleClickToggleEnabled {
+                                HStack(spacing: 8) {
+                                    Text("Activation Delay")
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundColor(.secondary)
+
+                                    TextField("", value: $hotkeyManager.middleClickActivationDelay, formatter: {
+                                        let formatter = NumberFormatter()
+                                        formatter.numberStyle = .none
+                                        formatter.minimum = 0
+                                        return formatter
+                                    }())
+                                    .textFieldStyle(PlainTextFieldStyle())
+                                    .padding(EdgeInsets(top: 3, leading: 6, bottom: 3, trailing: 6))
+                                    .background(Color(NSColor.textBackgroundColor))
+                                    .cornerRadius(5)
+                                    .frame(width: 70)
+
+                                    Text("ms")
+                                        .foregroundColor(.secondary)
+
+                                    Spacer()
+                                }
+                                .padding(.leading, 16)
+                            }
+                        }
+                    }
+                }
+
                 SettingsSection(
                     icon: "speaker.wave.2.bubble.left.fill",
                     title: "Recording Feedback",
-                    subtitle: "Customize audio and system feedback"
+                    subtitle: "Customize app & system feedback"
                 ) {
                     VStack(alignment: .leading, spacing: 12) {
-                        Toggle(isOn: $whisperState.isAutoCopyEnabled) {
-                            Text("Auto-copy to clipboard")
-                        }
-                        .toggleStyle(.switch)
+                        HStack {
+                            Toggle(isOn: $soundManager.isEnabled) {
+                                Text("Sound feedback")
+                            }
+                            .toggleStyle(.switch)
 
-                        Toggle(isOn: .init(
-                            get: { SoundManager.shared.isEnabled },
-                            set: { SoundManager.shared.isEnabled = $0 }
-                        )) {
-                            Text("Sound feedback")
+                            if soundManager.isEnabled {
+                                Spacer()
+
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundColor(.secondary)
+                                    .rotationEffect(.degrees(isCustomSoundsExpanded ? 90 : 0))
+                                    .animation(.easeInOut(duration: 0.2), value: isCustomSoundsExpanded)
+                            }
                         }
-                        .toggleStyle(.switch)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            if soundManager.isEnabled {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    isCustomSoundsExpanded.toggle()
+                                }
+                            }
+                        }
+
+                        if soundManager.isEnabled && isCustomSoundsExpanded {
+                            CustomSoundSettingsView()
+                                .transition(.opacity.combined(with: .move(edge: .top)))
+                                .padding(.top, 4)
+                        }
+
+                        Divider()
 
                         Toggle(isOn: $mediaController.isSystemMuteEnabled) {
                             Text("Mute system audio during recording")
                         }
                         .toggleStyle(.switch)
                         .help("Automatically mute system audio when recording starts and restore when recording stops")
+
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack(spacing: 8) {
+                                Toggle("Restore clipboard after paste", isOn: $restoreClipboardAfterPaste)
+                                    .toggleStyle(.switch)
+
+                                InfoTip(
+                                    title: "Restore Clipboard",
+                                    message: "When enabled, VoiceInk will restore your original clipboard content after pasting the transcription."
+                                )
+                            }
+
+                            if restoreClipboardAfterPaste {
+                                HStack(spacing: 8) {
+                                    Text("Restore Delay")
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundColor(.secondary)
+
+                                    Picker("", selection: $clipboardRestoreDelay) {
+                                        Text("0.5s").tag(0.5)
+                                        Text("1.0s").tag(1.0)
+                                        Text("1.5s").tag(1.5)
+                                        Text("2.0s").tag(2.0)
+                                        Text("2.5s").tag(2.5)
+                                        Text("3.0s").tag(3.0)
+                                        Text("4.0s").tag(4.0)
+                                        Text("5.0s").tag(5.0)
+                                    }
+                                    .pickerStyle(.menu)
+                                    .frame(width: 90)
+
+                                    Spacer()
+                                }
+                                .padding(.leading, 16)
+                            }
+                        }
+
                     }
                 }
 
-                // Recorder Preference Section
+                PowerModeSettingsSection()
+
+                ExperimentalFeaturesSection()
+
                 SettingsSection(
                     icon: "rectangle.on.rectangle",
                     title: "Recorder Style",
@@ -116,7 +320,6 @@ struct SettingsView: View {
                     }
                 }
 
-                // Paste Method Section
                 SettingsSection(
                     icon: "doc.on.clipboard",
                     title: "Paste Method",
@@ -125,7 +328,7 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Select the method used to paste text. Use AppleScript if you have a non-standard keyboard layout.")
                             .settingsDescription()
-                        
+
                         Toggle("Use AppleScript Paste Method", isOn: Binding(
                             get: { UserDefaults.standard.bool(forKey: "UseAppleScriptPaste") },
                             set: { UserDefaults.standard.set($0, forKey: "UseAppleScriptPaste") }
@@ -134,54 +337,33 @@ struct SettingsView: View {
                     }
                 }
 
-                // App Appearance Section
                 SettingsSection(
-                    icon: "dock.rectangle",
-                    title: "App Appearance",
-                    subtitle: "Dock and Menu Bar options"
+                    icon: "gear",
+                    title: "General",
+                    subtitle: "Appearance, startup, and updates"
                 ) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Choose how VoiceInk appears in your system.")
-                            .settingsDescription()
-                        
+                    VStack(alignment: .leading, spacing: 12) {
                         Toggle("Hide Dock Icon (Menu Bar Only)", isOn: $menuBarManager.isMenuBarOnly)
                             .toggleStyle(.switch)
-                    }
-                }
-
-                // Audio Cleanup Section
-                SettingsSection(
-                    icon: "trash.circle",
-                    title: "Audio Cleanup",
-                    subtitle: "Manage recording storage"
-                ) {
-                    AudioCleanupSettingsView()
-                }
-                
-                // Startup Section
-                SettingsSection(
-                    icon: "power",
-                    title: "Startup",
-                    subtitle: "Launch options"
-                ) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Choose whether VoiceInk should start automatically when you log in.")
-                            .settingsDescription()
                         
                         LaunchAtLogin.Toggle()
                             .toggleStyle(.switch)
-                    }
-                }
-                
-                // Updates Section
-                SettingsSection(
-                    icon: "arrow.triangle.2.circlepath",
-                    title: "Updates",
-                    subtitle: "Keep VoiceInk up to date"
-                ) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("VoiceInk automatically checks for updates on launch and every other day.")
-                            .settingsDescription()
+
+                        Toggle("Enable automatic update checks", isOn: $autoUpdateCheck)
+                            .toggleStyle(.switch)
+                            .onChange(of: autoUpdateCheck) { _, newValue in
+                                updaterViewModel.toggleAutoUpdates(newValue)
+                            }
+                        
+                        Toggle("Show app announcements", isOn: $enableAnnouncements)
+                            .toggleStyle(.switch)
+                            .onChange(of: enableAnnouncements) { _, newValue in
+                                if newValue {
+                                    AnnouncementsService.shared.start()
+                                } else {
+                                    AnnouncementsService.shared.stop()
+                                }
+                            }
                         
                         Button("Check for Updates Now") {
                             updaterViewModel.checkForUpdates()
@@ -189,19 +371,9 @@ struct SettingsView: View {
                         .buttonStyle(.bordered)
                         .controlSize(.large)
                         .disabled(!updaterViewModel.canCheckForUpdates)
-                    }
-                }
-
-                // Reset Onboarding Section
-                SettingsSection(
-                    icon: "arrow.counterclockwise",
-                    title: "Reset Onboarding",
-                    subtitle: "View the introduction again"
-                ) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Reset the onboarding process to view the app introduction again.")
-                            .settingsDescription()
                         
+                        Divider()
+
                         Button("Reset Onboarding") {
                             showResetOnboardingAlert = true
                         }
@@ -209,8 +381,15 @@ struct SettingsView: View {
                         .controlSize(.large)
                     }
                 }
-
-                // Data Management Section
+                
+                SettingsSection(
+                    icon: "lock.shield",
+                    title: "Data & Privacy",
+                    subtitle: "Control transcript history and storage"
+                ) {
+                    AudioCleanupSettingsView()
+                }
+                
                 SettingsSection(
                     icon: "arrow.up.arrow.down.circle",
                     title: "Data Management",
@@ -228,6 +407,7 @@ struct SettingsView: View {
                                     hotkeyManager: hotkeyManager, 
                                     menuBarManager: menuBarManager, 
                                     mediaController: MediaController.shared, 
+                                    playbackController: PlaybackController.shared,
                                     soundManager: SoundManager.shared,
                                     whisperState: whisperState
                                 )
@@ -244,6 +424,7 @@ struct SettingsView: View {
                                     hotkeyManager: hotkeyManager, 
                                     menuBarManager: menuBarManager, 
                                     mediaController: MediaController.shared, 
+                                    playbackController: PlaybackController.shared,
                                     soundManager: SoundManager.shared,
                                     whisperState: whisperState
                                 )
@@ -260,6 +441,9 @@ struct SettingsView: View {
             .padding(.vertical, 6)
         }
         .background(Color(NSColor.controlBackgroundColor))
+        .onAppear {
+            isCustomCancelEnabled = KeyboardShortcuts.getShortcut(for: .cancelRecorder) != nil
+        }
         .alert("Reset Onboarding", isPresented: $showResetOnboardingAlert) {
             Button("Cancel", role: .cancel) { }
             Button("Reset", role: .destructive) {
@@ -402,5 +586,3 @@ extension Text {
             .fixedSize(horizontal: false, vertical: true)
     }
 }
-
-

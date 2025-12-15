@@ -7,18 +7,19 @@ import os
 @MainActor
 class AudioTranscriptionService: ObservableObject {
     @Published var isTranscribing = false
-    @Published var messageLog = ""
     @Published var currentError: TranscriptionError?
-    
+
     private let modelContext: ModelContext
     private let enhancementService: AIEnhancementService?
     private let whisperState: WhisperState
+    private let promptDetectionService = PromptDetectionService()
     private let logger = Logger(subsystem: "com.prakashjoshipax.voiceink", category: "AudioTranscriptionService")
     
     // Transcription services
     private let localTranscriptionService: LocalTranscriptionService
     private lazy var cloudTranscriptionService = CloudTranscriptionService()
     private lazy var nativeAppleTranscriptionService = NativeAppleTranscriptionService()
+    private lazy var parakeetTranscriptionService = ParakeetTranscriptionService()
     
     enum TranscriptionError: Error {
         case noAudioFile
@@ -41,37 +42,39 @@ class AudioTranscriptionService: ObservableObject {
         
         await MainActor.run {
             isTranscribing = true
-            messageLog = "Starting retranscription...\n"
         }
         
         do {
             // Delegate transcription to appropriate service
+            let transcriptionStart = Date()
             var text: String
             
             switch model.provider {
             case .local:
-                messageLog += "Using local transcription service...\n"
                 text = try await localTranscriptionService.transcribe(audioURL: url, model: model)
-                messageLog += "Local transcription completed.\n"
+            case .parakeet:
+                text = try await parakeetTranscriptionService.transcribe(audioURL: url, model: model)
             case .nativeApple:
-                messageLog += "Using Native Apple transcription service...\n"
                 text = try await nativeAppleTranscriptionService.transcribe(audioURL: url, model: model)
-                messageLog += "Native Apple transcription completed.\n"
             default: // Cloud models
-                messageLog += "Using cloud transcription service...\n"
                 text = try await cloudTranscriptionService.transcribe(audioURL: url, model: model)
-                messageLog += "Cloud transcription completed.\n"
             }
             
-            // Common post-processing for both local and cloud transcriptions
+            let transcriptionDuration = Date().timeIntervalSince(transcriptionStart)
+            text = TranscriptionOutputFilter.filter(text)
             text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            
-            // Apply word replacements if enabled
-            if UserDefaults.standard.bool(forKey: "IsWordReplacementEnabled") {
-                text = WordReplacementService.shared.applyReplacements(to: text)
-                messageLog += "Word replacements applied.\n"
-                logger.notice("✅ Word replacements applied")
+
+            let powerModeManager = PowerModeManager.shared
+            let activePowerModeConfig = powerModeManager.currentActiveConfiguration
+            let powerModeName = (activePowerModeConfig?.isEnabled == true) ? activePowerModeConfig?.name : nil
+            let powerModeEmoji = (activePowerModeConfig?.isEnabled == true) ? activePowerModeConfig?.emoji : nil
+
+            if UserDefaults.standard.object(forKey: "IsTextFormattingEnabled") as? Bool ?? true {
+                text = WhisperTextFormatter.format(text)
             }
+
+            text = WordReplacementService.shared.applyReplacements(to: text)
+            logger.notice("✅ Word replacements applied")
             
             // Get audio duration
             let audioAsset = AVURLAsset(url: url)
@@ -89,88 +92,114 @@ class AudioTranscriptionService: ObservableObject {
                 try FileManager.default.copyItem(at: url, to: permanentURL)
             } catch {
                 logger.error("❌ Failed to create permanent copy of audio: \(error.localizedDescription)")
-                messageLog += "Failed to create permanent copy of audio: \(error.localizedDescription)\n"
                 isTranscribing = false
                 throw error
             }
             
             let permanentURLString = permanentURL.absoluteString
-            
+
+            // Apply prompt detection for trigger words
+            let originalText = text
+            var promptDetectionResult: PromptDetectionService.PromptDetectionResult? = nil
+
+            if let enhancementService = enhancementService, enhancementService.isConfigured {
+                let detectionResult = await promptDetectionService.analyzeText(text, with: enhancementService)
+                promptDetectionResult = detectionResult
+                await promptDetectionService.applyDetectionResult(detectionResult, to: enhancementService)
+            }
+
             // Apply AI enhancement if enabled
             if let enhancementService = enhancementService,
                enhancementService.isEnhancementEnabled,
                enhancementService.isConfigured {
                 do {
-                    messageLog += "Enhancing transcription with AI...\n"
-                    let enhancedText = try await enhancementService.enhance(text)
-                    messageLog += "Enhancement completed.\n"
-                    
+                    let textForAI = promptDetectionResult?.processedText ?? text
+                    let (enhancedText, enhancementDuration, promptName) = try await enhancementService.enhance(textForAI)
                     let newTranscription = Transcription(
-                        text: text,
+                        text: originalText,
                         duration: duration,
                         enhancedText: enhancedText,
-                        audioFileURL: permanentURLString
+                        audioFileURL: permanentURLString,
+                        transcriptionModelName: model.displayName,
+                        aiEnhancementModelName: enhancementService.getAIService()?.currentModel,
+                        promptName: promptName,
+                        transcriptionDuration: transcriptionDuration,
+                        enhancementDuration: enhancementDuration,
+                        aiRequestSystemMessage: enhancementService.lastSystemMessageSent,
+                        aiRequestUserMessage: enhancementService.lastUserMessageSent,
+                        powerModeName: powerModeName,
+                        powerModeEmoji: powerModeEmoji
                     )
                     modelContext.insert(newTranscription)
                     do {
                         try modelContext.save()
+                        NotificationCenter.default.post(name: .transcriptionCreated, object: newTranscription)
                     } catch {
                         logger.error("❌ Failed to save transcription: \(error.localizedDescription)")
-                        messageLog += "Failed to save transcription: \(error.localizedDescription)\n"
                     }
-                    
+
+                    // Restore original prompt settings if AI was temporarily enabled
+                    if let result = promptDetectionResult,
+                       result.shouldEnableAI {
+                        await promptDetectionService.restoreOriginalSettings(result, to: enhancementService)
+                    }
+
                     await MainActor.run {
                         isTranscribing = false
-                        messageLog += "Done: \(enhancedText)\n"
                     }
-                    
+
                     return newTranscription
                 } catch {
-                    messageLog += "Enhancement failed: \(error.localizedDescription). Using original transcription.\n"
                     let newTranscription = Transcription(
-                        text: text,
+                        text: originalText,
                         duration: duration,
-                        audioFileURL: permanentURLString
+                        audioFileURL: permanentURLString,
+                        transcriptionModelName: model.displayName,
+                        promptName: nil,
+                        transcriptionDuration: transcriptionDuration,
+                        powerModeName: powerModeName,
+                        powerModeEmoji: powerModeEmoji
                     )
                     modelContext.insert(newTranscription)
                     do {
                         try modelContext.save()
+                        NotificationCenter.default.post(name: .transcriptionCreated, object: newTranscription)
                     } catch {
                         logger.error("❌ Failed to save transcription: \(error.localizedDescription)")
-                        messageLog += "Failed to save transcription: \(error.localizedDescription)\n"
                     }
                     
                     await MainActor.run {
                         isTranscribing = false
-                        messageLog += "Done: \(text)\n"
                     }
                     
                     return newTranscription
                 }
             } else {
                 let newTranscription = Transcription(
-                    text: text,
+                    text: originalText,
                     duration: duration,
-                    audioFileURL: permanentURLString
+                    audioFileURL: permanentURLString,
+                    transcriptionModelName: model.displayName,
+                    promptName: nil,
+                    transcriptionDuration: transcriptionDuration,
+                    powerModeName: powerModeName,
+                    powerModeEmoji: powerModeEmoji
                 )
                 modelContext.insert(newTranscription)
                 do {
                     try modelContext.save()
                 } catch {
                     logger.error("❌ Failed to save transcription: \(error.localizedDescription)")
-                    messageLog += "Failed to save transcription: \(error.localizedDescription)\n"
                 }
                 
                 await MainActor.run {
                     isTranscribing = false
-                    messageLog += "Done: \(text)\n"
                 }
                 
                 return newTranscription
             }
         } catch {
             logger.error("❌ Transcription failed: \(error.localizedDescription)")
-            messageLog += "Transcription failed: \(error.localizedDescription)\n"
             currentError = .transcriptionFailed
             isTranscribing = false
             throw error

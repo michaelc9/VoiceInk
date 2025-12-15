@@ -11,7 +11,6 @@ class AudioTranscriptionManager: ObservableObject {
     @Published var isProcessing = false
     @Published var processingPhase: ProcessingPhase = .idle
     @Published var currentTranscription: Transcription?
-    @Published var messageLog: String = ""
     @Published var errorMessage: String?
     
     private var currentTask: Task<Void, Error>?
@@ -22,6 +21,7 @@ class AudioTranscriptionManager: ObservableObject {
     private var localTranscriptionService: LocalTranscriptionService?
     private lazy var cloudTranscriptionService = CloudTranscriptionService()
     private lazy var nativeAppleTranscriptionService = NativeAppleTranscriptionService()
+    private var parakeetTranscriptionService: ParakeetTranscriptionService?
     
     enum ProcessingPhase {
         case idle
@@ -57,7 +57,6 @@ class AudioTranscriptionManager: ObservableObject {
         
         isProcessing = true
         processingPhase = .loading
-        messageLog = ""
         errorMessage = nil
         
         currentTask = Task {
@@ -69,6 +68,11 @@ class AudioTranscriptionManager: ObservableObject {
                 // Initialize local transcription service if needed
                 if localTranscriptionService == nil {
                     localTranscriptionService = LocalTranscriptionService(modelsDirectory: whisperState.modelsDirectory, whisperState: whisperState)
+                }
+                
+                // Initialize parakeet transcription service if needed
+                if parakeetTranscriptionService == nil {
+                    parakeetTranscriptionService = ParakeetTranscriptionService()
                 }
                 
                 // Process audio file
@@ -92,23 +96,34 @@ class AudioTranscriptionManager: ObservableObject {
                 
                 // Transcribe using appropriate service
                 processingPhase = .transcribing
+                let transcriptionStart = Date()
                 var text: String
                 
                 switch currentModel.provider {
                 case .local:
                     text = try await localTranscriptionService!.transcribe(audioURL: permanentURL, model: currentModel)
+                case .parakeet:
+                    text = try await parakeetTranscriptionService!.transcribe(audioURL: permanentURL, model: currentModel)
                 case .nativeApple:
                     text = try await nativeAppleTranscriptionService.transcribe(audioURL: permanentURL, model: currentModel)
                 default: // Cloud models
                     text = try await cloudTranscriptionService.transcribe(audioURL: permanentURL, model: currentModel)
                 }
                 
+                let transcriptionDuration = Date().timeIntervalSince(transcriptionStart)
+                text = TranscriptionOutputFilter.filter(text)
                 text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                
-                // Apply word replacements if enabled
-                if UserDefaults.standard.bool(forKey: "IsWordReplacementEnabled") {
-                    text = WordReplacementService.shared.applyReplacements(to: text)
+
+                let powerModeManager = PowerModeManager.shared
+                let activePowerModeConfig = powerModeManager.currentActiveConfiguration
+                let powerModeName = (activePowerModeConfig?.isEnabled == true) ? activePowerModeConfig?.name : nil
+                let powerModeEmoji = (activePowerModeConfig?.isEnabled == true) ? activePowerModeConfig?.emoji : nil
+
+                if UserDefaults.standard.object(forKey: "IsTextFormattingEnabled") as? Bool ?? true {
+                    text = WhisperTextFormatter.format(text)
                 }
+
+                text = WordReplacementService.shared.applyReplacements(to: text)
                 
                 // Handle enhancement if enabled
                 if let enhancementService = whisperState.enhancementService,
@@ -116,35 +131,58 @@ class AudioTranscriptionManager: ObservableObject {
                    enhancementService.isConfigured {
                     processingPhase = .enhancing
                     do {
-                        let enhancedText = try await enhancementService.enhance(text)
+                        // inside the enhancement success path where transcription is created
+                        let (enhancedText, enhancementDuration, promptName) = try await enhancementService.enhance(text)
                         let transcription = Transcription(
                             text: text,
                             duration: duration,
                             enhancedText: enhancedText,
-                            audioFileURL: permanentURL.absoluteString
+                            audioFileURL: permanentURL.absoluteString,
+                            transcriptionModelName: currentModel.displayName,
+                            aiEnhancementModelName: enhancementService.getAIService()?.currentModel,
+                            promptName: promptName,
+                            transcriptionDuration: transcriptionDuration,
+                            enhancementDuration: enhancementDuration,
+                            aiRequestSystemMessage: enhancementService.lastSystemMessageSent,
+                            aiRequestUserMessage: enhancementService.lastUserMessageSent,
+                            powerModeName: powerModeName,
+                            powerModeEmoji: powerModeEmoji
                         )
                         modelContext.insert(transcription)
                         try modelContext.save()
+                        NotificationCenter.default.post(name: .transcriptionCreated, object: transcription)
                         currentTranscription = transcription
                     } catch {
                         logger.error("Enhancement failed: \(error.localizedDescription)")
                         let transcription = Transcription(
                             text: text,
                             duration: duration,
-                            audioFileURL: permanentURL.absoluteString
+                            audioFileURL: permanentURL.absoluteString,
+                            transcriptionModelName: currentModel.displayName,
+                            promptName: nil,
+                            transcriptionDuration: transcriptionDuration,
+                            powerModeName: powerModeName,
+                            powerModeEmoji: powerModeEmoji
                         )
                         modelContext.insert(transcription)
                         try modelContext.save()
+                        NotificationCenter.default.post(name: .transcriptionCreated, object: transcription)
                         currentTranscription = transcription
                     }
                 } else {
                     let transcription = Transcription(
                         text: text,
                         duration: duration,
-                        audioFileURL: permanentURL.absoluteString
+                        audioFileURL: permanentURL.absoluteString,
+                        transcriptionModelName: currentModel.displayName,
+                        promptName: nil,
+                        transcriptionDuration: transcriptionDuration,
+                        powerModeName: powerModeName,
+                        powerModeEmoji: powerModeEmoji
                     )
                     modelContext.insert(transcription)
                     try modelContext.save()
+                    NotificationCenter.default.post(name: .transcriptionCreated, object: transcription)
                     currentTranscription = transcription
                 }
                 
@@ -189,4 +227,4 @@ enum TranscriptionError: Error, LocalizedError {
             return "Transcription was cancelled"
         }
     }
-} 
+}

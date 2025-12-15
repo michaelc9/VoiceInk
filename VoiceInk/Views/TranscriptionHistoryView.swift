@@ -8,6 +8,9 @@ struct TranscriptionHistoryView: View {
     @State private var selectedTranscriptions: Set<Transcription> = []
     @State private var showDeleteConfirmation = false
     @State private var isViewCurrentlyVisible = false
+    @State private var showAnalysisView = false
+    
+    private let exportService = VoiceInkCSVExportService()
     
     // Pagination states
     @State private var displayedTranscriptions: [Transcription] = []
@@ -18,8 +21,6 @@ struct TranscriptionHistoryView: View {
     @State private var lastTimestamp: Date?
     private let pageSize = 20
     
-    // New query: Fetches only the ID of the most recent transcription to minimize data loading.
-    // Renamed to latestTranscriptionIndicator to reflect its purpose.
     @Query(Self.createLatestTranscriptionIndicatorDescriptor()) private var latestTranscriptionIndicator: [Transcription]
     
     // Static function to create the FetchDescriptor for the latest transcription indicator
@@ -69,47 +70,64 @@ struct TranscriptionHistoryView: View {
                 if displayedTranscriptions.isEmpty && !isLoading {
                     emptyStateView
                 } else {
-                    ScrollView {
-                        LazyVStack(spacing: 10) {
-                            ForEach(displayedTranscriptions) { transcription in
-                                TranscriptionCard(
-                                    transcription: transcription, 
-                                    isExpanded: expandedTranscription == transcription,
-                                    isSelected: selectedTranscriptions.contains(transcription),
-                                    onDelete: { deleteTranscription(transcription) },
-                                    onToggleSelection: { toggleSelection(transcription) }
-                                )
-                                .onTapGesture {
-                                    expandedTranscription = expandedTranscription == transcription ? nil : transcription
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            LazyVStack(spacing: 10) {
+                                ForEach(displayedTranscriptions) { transcription in
+                                    TranscriptionCard(
+                                        transcription: transcription,
+                                        isExpanded: expandedTranscription == transcription,
+                                        isSelected: selectedTranscriptions.contains(transcription),
+                                        onDelete: { deleteTranscription(transcription) },
+                                        onToggleSelection: { toggleSelection(transcription) }
+                                    )
+                                    .id(transcription) // Using the object as its own ID
+                                    .onTapGesture {
+                                        withAnimation(.easeInOut(duration: 0.25)) {
+                                            if expandedTranscription == transcription {
+                                                expandedTranscription = nil
+                                            } else {
+                                                expandedTranscription = transcription
+                                            }
+                                        }
+                                    }
+                                }
+                                
+                                if hasMoreContent {
+                                    Button(action: {
+                                        Task {
+                                            await loadMoreContent()
+                                        }
+                                    }) {
+                                        HStack(spacing: 8) {
+                                            if isLoading {
+                                                ProgressView()
+                                                    .controlSize(.small)
+                                            }
+                                            Text(isLoading ? "Loading..." : "Load More")
+                                                .font(.system(size: 14, weight: .medium))
+                                        }
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 12)
+                                        .background(CardBackground(isSelected: false))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(isLoading)
+                                    .padding(.top, 12)
                                 }
                             }
-                            
-                            if hasMoreContent {
-                                Button(action: {
-                                    loadMoreContent()
-                                }) {
-                                    HStack(spacing: 8) {
-                                        if isLoading {
-                                            ProgressView()
-                                                .controlSize(.small)
-                                        }
-                                        Text(isLoading ? "Loading..." : "Load More")
-                                            .font(.system(size: 14, weight: .medium))
-                                    }
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 12)
-                                    .background(CardBackground(isSelected: false))
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(isLoading)
-                                .padding(.top, 12)
+                            .animation(.easeInOut(duration: 0.3), value: expandedTranscription)
+                            .padding(24)
+                            // Add bottom padding to ensure content is not hidden by the toolbar when visible
+                            .padding(.bottom, !selectedTranscriptions.isEmpty ? 60 : 0)
+                        }
+                        .padding(.vertical, 16)
+                        .onChange(of: expandedTranscription) { old, new in
+                            if let transcription = new {
+                                proxy.scrollTo(transcription, anchor: nil)
                             }
                         }
-                        .padding(24)
-                        // Add bottom padding to ensure content is not hidden by the toolbar when visible
-                        .padding(.bottom, !selectedTranscriptions.isEmpty ? 60 : 0)
                     }
-                    .padding(.vertical, 16)
                 }
             }
             .background(Color(NSColor.controlBackgroundColor))
@@ -128,6 +146,11 @@ struct TranscriptionHistoryView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This action cannot be undone. Are you sure you want to delete \(selectedTranscriptions.count) item\(selectedTranscriptions.count == 1 ? "" : "s")?")
+        }
+        .sheet(isPresented: $showAnalysisView) {
+            if !selectedTranscriptions.isEmpty {
+                PerformanceAnalysisView(transcriptions: Array(selectedTranscriptions))
+            }
         }
         .onAppear {
             isViewCurrentlyVisible = true
@@ -154,6 +177,7 @@ struct TranscriptionHistoryView: View {
                 // or if the view is active and new content is relevant.
                 if lastTimestamp == nil {
                     Task {
+                        await resetPagination()
                         await loadInitialContent()
                     }
                 } else {
@@ -206,6 +230,26 @@ struct TranscriptionHistoryView: View {
             Spacer()
             
             Button(action: {
+                showAnalysisView = true
+            }) {
+                HStack(spacing: 4) {
+                    Image(systemName: "chart.bar.xaxis")
+                    Text("Analyze")
+                }
+            }
+            .buttonStyle(.borderless)
+            
+            Button(action: {
+                exportService.exportTranscriptionsToCSV(transcriptions: Array(selectedTranscriptions))
+            }) {
+                HStack(spacing: 4) {
+                    Image(systemName: "square.and.arrow.up")
+                    Text("Export")
+                }
+            }
+            .buttonStyle(.borderless)
+            
+            Button(action: {
                 showDeleteConfirmation = true
             }) {
                 HStack(spacing: 4) {
@@ -237,6 +281,7 @@ struct TranscriptionHistoryView: View {
         )
     }
     
+    @MainActor
     private func loadInitialContent() async {
         isLoading = true
         defer { isLoading = false }
@@ -248,50 +293,44 @@ struct TranscriptionHistoryView: View {
             // Fetch initial page without a cursor
             let items = try modelContext.fetch(cursorQueryDescriptor())
             
-            await MainActor.run {
-                displayedTranscriptions = items
-                // Update cursor to the timestamp of the last item
-                lastTimestamp = items.last?.timestamp
-                // If we got fewer items than the page size, there are no more items
-                hasMoreContent = items.count == pageSize
-            }
+            displayedTranscriptions = items
+            // Update cursor to the timestamp of the last item
+            lastTimestamp = items.last?.timestamp
+            // If we got fewer items than the page size, there are no more items
+            hasMoreContent = items.count == pageSize
         } catch {
             print("Error loading transcriptions: \(error)")
         }
     }
     
-    private func loadMoreContent() {
+    @MainActor
+    private func loadMoreContent() async {
         guard !isLoading, hasMoreContent, let lastTimestamp = lastTimestamp else { return }
         
-        Task {
-            isLoading = true
-            defer { isLoading = false }
+        isLoading = true
+        defer { isLoading = false }
+        
+        do {
+            // Fetch next page using the cursor
+            let newItems = try modelContext.fetch(cursorQueryDescriptor(after: lastTimestamp))
             
-            do {
-                // Fetch next page using the cursor
-                let newItems = try modelContext.fetch(cursorQueryDescriptor(after: lastTimestamp))
-                
-                await MainActor.run {
-                    // Append new items to the displayed list
-                    displayedTranscriptions.append(contentsOf: newItems)
-                    // Update cursor to the timestamp of the last new item
-                    self.lastTimestamp = newItems.last?.timestamp
-                    // If we got fewer items than the page size, there are no more items
-                    hasMoreContent = newItems.count == pageSize
-                }
-            } catch {
-                print("Error loading more transcriptions: \(error)")
-            }
+            // Append new items to the displayed list
+            displayedTranscriptions.append(contentsOf: newItems)
+            // Update cursor to the timestamp of the last new item
+            self.lastTimestamp = newItems.last?.timestamp
+            // If we got fewer items than the page size, there are no more items
+            hasMoreContent = newItems.count == pageSize
+        } catch {
+            print("Error loading more transcriptions: \(error)")
         }
     }
     
-    private func resetPagination() async {
-        await MainActor.run {
-            displayedTranscriptions = []
-            lastTimestamp = nil
-            hasMoreContent = true
-            isLoading = false
-        }
+    @MainActor
+    private func resetPagination() {
+        displayedTranscriptions = []
+        lastTimestamp = nil
+        hasMoreContent = true
+        isLoading = false
     }
     
     private func deleteTranscription(_ transcription: Transcription) {

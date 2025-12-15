@@ -2,16 +2,16 @@ import Foundation
 import AppKit
 
 class CursorPaster {
-    private static let pasteCompletionDelay: TimeInterval = 0.3
-    
-    static func pasteAtCursor(_ text: String, shouldPreserveClipboard: Bool = true) {
+
+    static func pasteAtCursor(_ text: String) {
         let pasteboard = NSPasteboard.general
-        
+        let shouldRestoreClipboard = UserDefaults.standard.bool(forKey: "restoreClipboardAfterPaste")
+
         var savedContents: [(NSPasteboard.PasteboardType, Data)] = []
-        
-        if shouldPreserveClipboard {
+
+        if shouldRestoreClipboard {
             let currentItems = pasteboard.pasteboardItems ?? []
-            
+
             for item in currentItems {
                 for type in item.types {
                     if let data = item.data(forType: type) {
@@ -20,21 +20,27 @@ class CursorPaster {
                 }
             }
         }
-        
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-        
-        if UserDefaults.standard.bool(forKey: "UseAppleScriptPaste") {
-            _ = pasteUsingAppleScript()
-        } else {
-            pasteUsingCommandV()
+
+        ClipboardManager.setClipboard(text, transient: shouldRestoreClipboard)
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            if UserDefaults.standard.bool(forKey: "UseAppleScriptPaste") {
+                _ = pasteUsingAppleScript()
+            } else {
+                pasteUsingCommandV()
+            }
         }
-        
-        if shouldPreserveClipboard && !savedContents.isEmpty {
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + pasteCompletionDelay) {
-                pasteboard.clearContents()
-                for (type, data) in savedContents {
-                    pasteboard.setData(data, forType: type)
+
+        if shouldRestoreClipboard {
+            let restoreDelay = UserDefaults.standard.double(forKey: "clipboardRestoreDelay")
+            let delay = restoreDelay > 0 ? restoreDelay : 1.5
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                if !savedContents.isEmpty {
+                    pasteboard.clearContents()
+                    for (type, data) in savedContents {
+                        pasteboard.setData(data, forType: type)
+                    }
                 }
             }
         }
@@ -79,5 +85,15 @@ class CursorPaster {
         vDown?.post(tap: .cghidEventTap)
         vUp?.post(tap: .cghidEventTap)
         cmdUp?.post(tap: .cghidEventTap)
+    }
+
+    // Simulate pressing the Return / Enter key
+    static func pressEnter() {
+        guard AXIsProcessTrusted() else { return }
+        let source = CGEventSource(stateID: .hidSystemState)
+        let enterDown = CGEvent(keyboardEventSource: source, virtualKey: 0x24, keyDown: true)
+        let enterUp = CGEvent(keyboardEventSource: source, virtualKey: 0x24, keyDown: false)
+        enterDown?.post(tap: .cghidEventTap)
+        enterUp?.post(tap: .cghidEventTap)
     }
 }

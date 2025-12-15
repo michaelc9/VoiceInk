@@ -4,22 +4,25 @@ import CoreAudio
 import os
 
 @MainActor
-class Recorder: ObservableObject {
-    private var recorder: AVAudioRecorder?
+class Recorder: NSObject, ObservableObject {
+    private var recorder: AudioEngineRecorder?
     private let logger = Logger(subsystem: "com.prakashjoshipax.voiceink", category: "Recorder")
     private let deviceManager = AudioDeviceManager.shared
     private var deviceObserver: NSObjectProtocol?
     private var isReconfiguring = false
     private let mediaController = MediaController.shared
+    private let playbackController = PlaybackController.shared
     @Published var audioMeter = AudioMeter(averagePower: 0, peakPower: 0)
     private var audioLevelCheckTask: Task<Void, Never>?
+    private var audioMeterUpdateTask: Task<Void, Never>?
     private var hasDetectedAudioInCurrentSession = false
     
     enum RecorderError: Error {
         case couldNotStartRecording
     }
     
-    init() {
+    override init() {
+        super.init()
         setupDeviceChangeObserver()
     }
     
@@ -34,11 +37,11 @@ class Recorder: ObservableObject {
     private func handleDeviceChange() async {
         guard !isReconfiguring else { return }
         isReconfiguring = true
-        
+
         if recorder != nil {
-            let currentURL = recorder?.url
+            let currentURL = recorder?.currentRecordingURL
             stopRecording()
-            
+
             if let url = currentURL {
                 do {
                     try await startRecording(toOutputFile: url)
@@ -73,11 +76,7 @@ class Recorder: ObservableObject {
         UserDefaults.standard.set(String(currentDeviceID), forKey: "lastUsedMicrophoneDeviceID")
         
         hasDetectedAudioInCurrentSession = false
-        
-        Task { 
-            await mediaController.muteSystemAudio()
-        }
-        
+
         let deviceID = deviceManager.getCurrentDevice()
         if deviceID != 0 {
             do {
@@ -87,36 +86,39 @@ class Recorder: ObservableObject {
             }
         }
         
-        let recordSettings: [String: Any] = [
-            AVFormatIDKey: Int(kAudioFormatLinearPCM),
-            AVSampleRateKey: 16000.0,
-            AVNumberOfChannelsKey: 1,
-            AVLinearPCMBitDepthKey: 16,
-            AVLinearPCMIsFloatKey: false,
-            AVLinearPCMIsBigEndianKey: false,
-            AVLinearPCMIsNonInterleaved: false
-        ]
-        
         do {
-            recorder = try AVAudioRecorder(url: url, settings: recordSettings)
-            recorder?.isMeteringEnabled = true
-            
-            if recorder?.record() == false {
-                logger.error("❌ Could not start recording")
-                throw RecorderError.couldNotStartRecording
-            }
-            
-            audioLevelCheckTask?.cancel()
-            
-            Task {
-                while recorder != nil {
-                    updateAudioMeter()
-                    try? await Task.sleep(nanoseconds: 33_000_000)
+            let engineRecorder = AudioEngineRecorder()
+            recorder = engineRecorder
+
+            // Set up error callback to handle runtime recording failures
+            engineRecorder.onRecordingError = { [weak self] error in
+                Task { @MainActor in
+                    await self?.handleRecordingError(error)
                 }
             }
-            
+
+            try engineRecorder.startRecording(toOutputFile: url)
+
+            logger.info("✅ AudioEngineRecorder started successfully")
+
+            Task { [weak self] in
+                guard let self = self else { return }
+                await self.playbackController.pauseMedia()
+                _ = await self.mediaController.muteSystemAudio()
+            }
+
+            audioLevelCheckTask?.cancel()
+            audioMeterUpdateTask?.cancel()
+
+            audioMeterUpdateTask = Task {
+                while recorder != nil && !Task.isCancelled {
+                    updateAudioMeter()
+                    try? await Task.sleep(nanoseconds: 17_000_000)
+                }
+            }
+
             audioLevelCheckTask = Task {
-                let notificationChecks: [TimeInterval] = [2.0, 8.0]
+                let notificationChecks: [TimeInterval] = [5.0, 12.0]
 
                 for delay in notificationChecks {
                     try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
@@ -135,7 +137,7 @@ class Recorder: ObservableObject {
                     }
                 }
             }
-            
+
         } catch {
             logger.error("Failed to create audio recorder: \(error.localizedDescription)")
             stopRecording()
@@ -145,23 +147,41 @@ class Recorder: ObservableObject {
     
     func stopRecording() {
         audioLevelCheckTask?.cancel()
-        recorder?.stop()
+        audioMeterUpdateTask?.cancel()
+        recorder?.stopRecording()
         recorder = nil
         audioMeter = AudioMeter(averagePower: 0, peakPower: 0)
+
         Task {
             await mediaController.unmuteSystemAudio()
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            await playbackController.resumeMedia()
         }
         deviceManager.isRecordingActive = false
     }
-    
+
+    private func handleRecordingError(_ error: Error) async {
+        logger.error("❌ Recording error occurred: \(error.localizedDescription)")
+
+        // Stop the recording
+        stopRecording()
+
+        // Notify the user about the recording failure
+        await MainActor.run {
+            NotificationManager.shared.showNotification(
+                title: "Recording Failed: \(error.localizedDescription)",
+                type: .error
+            )
+        }
+    }
+
     private func updateAudioMeter() {
         guard let recorder = recorder else { return }
-        recorder.updateMeters()
-        
-        let averagePower = recorder.averagePower(forChannel: 0)
-        let peakPower = recorder.peakPower(forChannel: 0)
-        
-        let minVisibleDb: Float = -60.0 
+
+        let averagePower = recorder.currentAveragePower
+        let peakPower = recorder.currentPeakPower
+
+        let minVisibleDb: Float = -60.0
         let maxVisibleDb: Float = 0.0
 
         let normalizedAverage: Float
@@ -172,7 +192,7 @@ class Recorder: ObservableObject {
         } else {
             normalizedAverage = (averagePower - minVisibleDb) / (maxVisibleDb - minVisibleDb)
         }
-        
+
         let normalizedPeak: Float
         if peakPower < minVisibleDb {
             normalizedPeak = 0.0
@@ -181,17 +201,21 @@ class Recorder: ObservableObject {
         } else {
             normalizedPeak = (peakPower - minVisibleDb) / (maxVisibleDb - minVisibleDb)
         }
-        
+
         let newAudioMeter = AudioMeter(averagePower: Double(normalizedAverage), peakPower: Double(normalizedPeak))
 
         if !hasDetectedAudioInCurrentSession && newAudioMeter.averagePower > 0.01 {
             hasDetectedAudioInCurrentSession = true
         }
-        
+
         audioMeter = newAudioMeter
     }
     
+    // MARK: - Cleanup
+
     deinit {
+        audioLevelCheckTask?.cancel()
+        audioMeterUpdateTask?.cancel()
         if let observer = deviceObserver {
             NotificationCenter.default.removeObserver(observer)
         }

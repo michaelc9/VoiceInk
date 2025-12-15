@@ -1,8 +1,11 @@
 import SwiftUI
 
-struct PromptCustomizationView: View {
+struct ModelSettingsView: View {
     @ObservedObject var whisperPrompt: WhisperPrompt
     @AppStorage("SelectedLanguage") private var selectedLanguage: String = "en"
+    @AppStorage("IsTextFormattingEnabled") private var isTextFormattingEnabled = true
+    @AppStorage("IsVADEnabled") private var isVADEnabled = true
+    @AppStorage("AppendTrailingSpace") private var appendTrailingSpace = true
     @State private var customPrompt: String = ""
     @State private var isEditing: Bool = false
     
@@ -61,6 +64,45 @@ struct PromptCustomizationView: View {
                             .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
                     )
             }
+
+            Divider().padding(.vertical, 4)
+
+            HStack {
+                Toggle(isOn: $appendTrailingSpace) {
+                    Text("Add space after paste")
+                }
+                .toggleStyle(.switch)
+                
+                InfoTip(
+                    title: "Trailing Space",
+                    message: "Automatically add a space after pasted text. Useful for space-delimited languages."
+                )
+            }
+
+            HStack {
+                Toggle(isOn: $isTextFormattingEnabled) {
+                    Text("Automatic text formatting")
+                }
+                .toggleStyle(.switch)
+                
+                InfoTip(
+                    title: "Automatic Text Formatting",
+                    message: "Apply intelligent text formatting to break large block of text into paragraphs."
+                )
+            }
+
+            HStack {
+                Toggle(isOn: $isVADEnabled) {
+                    Text("Voice Activity Detection (VAD)")
+                }
+                .toggleStyle(.switch)
+                
+                InfoTip(
+                    title: "Voice Activity Detection",
+                    message: "Detect speech segments and filter out silence to improve accuracy of local models."
+                )
+            }
+
         }
         .padding()
         .background(Color(NSColor.controlBackgroundColor))

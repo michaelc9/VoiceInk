@@ -30,71 +30,16 @@ struct AudioTranscribeView: View {
                 
                 // Show current transcription result
                 if let transcription = transcriptionManager.currentTranscription {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 16) {
-                            Text("Transcription Result")
-                                .font(.headline)
-                            
-                            if let enhancedText = transcription.enhancedText {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    HStack {
-                                        Text("Enhanced")
-                                            .font(.subheadline)
-                                            .foregroundColor(.secondary)
-                                        Spacer()
-                                        HStack(spacing: 8) {
-                                            AnimatedCopyButton(textToCopy: enhancedText)
-                                            AnimatedSaveButton(textToSave: enhancedText)
-                                        }
-                                    }
-                                    Text(enhancedText)
-                                        .textSelection(.enabled)
-                                }
-                                
-                                Divider()
-                                
-                                VStack(alignment: .leading, spacing: 8) {
-                                    HStack {
-                                        Text("Original")
-                                            .font(.subheadline)
-                                            .foregroundColor(.secondary)
-                                        Spacer()
-                                        HStack(spacing: 8) {
-                                            AnimatedCopyButton(textToCopy: transcription.text)
-                                            AnimatedSaveButton(textToSave: transcription.text)
-                                        }
-                                    }
-                                    Text(transcription.text)
-                                        .textSelection(.enabled)
-                                }
-                            } else {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    HStack {
-                                        Text("Transcription")
-                                            .font(.subheadline)
-                                            .foregroundColor(.secondary)
-                                        Spacer()
-                                        HStack(spacing: 8) {
-                                            AnimatedCopyButton(textToCopy: transcription.text)
-                                            AnimatedSaveButton(textToSave: transcription.text)
-                                        }
-                                    }
-                                    Text(transcription.text)
-                                        .textSelection(.enabled)
-                                }
-                            }
-                            
-                            HStack {
-                                Text("Duration: \(formatDuration(transcription.duration))")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                                Spacer()
-                            }
-                        }
-                        .padding()
-                    }
+                    TranscriptionResultView(transcription: transcription)
                 }
             }
+        }
+        .onDrop(of: [.fileURL, .data, .audio, .movie], isTargeted: $isDropTargeted) { providers in
+            if !transcriptionManager.isProcessing && !isAudioFileSelected {
+                handleDroppedFile(providers)
+                return true
+            }
+            return false
         }
         .alert("Error", isPresented: .constant(transcriptionManager.errorMessage != nil)) {
             Button("OK", role: .cancel) {
@@ -103,6 +48,12 @@ struct AudioTranscribeView: View {
         } message: {
             if let errorMessage = transcriptionManager.errorMessage {
                 Text(errorMessage)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .openFileForTranscription)) { notification in
+            if let url = notification.userInfo?["url"] as? URL {
+                // Do not auto-start; only select file for manual transcription
+                validateAndSetAudioFile(url)
             }
         }
     }
@@ -134,39 +85,30 @@ struct AudioTranscribeView: View {
                                         Text("Prompt:")
                                             .font(.subheadline)
                                         
-                                        Menu {
-                                            ForEach(enhancementService.allPrompts) { prompt in
-                                                Button {
-                                                    enhancementService.setActivePrompt(prompt)
-                                                    selectedPromptId = prompt.id
-                                                } label: {
-                                                    HStack {
-                                                        Image(systemName: prompt.icon.rawValue)
-                                                            .foregroundColor(.accentColor)
-                                                        Text(prompt.title)
-                                                        if selectedPromptId == prompt.id {
-                                                            Spacer()
-                                                            Image(systemName: "checkmark")
-                                                        }
-                                                    }
+                                        if enhancementService.allPrompts.isEmpty {
+                                            Text("No prompts available")
+                                                .foregroundColor(.secondary)
+                                                .italic()
+                                                .font(.caption)
+                                        } else {
+                                            let promptBinding = Binding<UUID>(
+                                                get: {
+                                                    selectedPromptId ?? enhancementService.allPrompts.first?.id ?? UUID()
+                                                },
+                                                set: { newValue in
+                                                    selectedPromptId = newValue
+                                                    enhancementService.selectedPromptId = newValue
+                                                }
+                                            )
+                                            
+                                            Picker("", selection: promptBinding) {
+                                                ForEach(enhancementService.allPrompts) { prompt in
+                                                    Text(prompt.title).tag(prompt.id)
                                                 }
                                             }
-                                        } label: {
-                                            HStack {
-                                                Text(enhancementService.allPrompts.first(where: { $0.id == selectedPromptId })?.title ?? "Select Prompt")
-                                                    .foregroundColor(.primary)
-                                                Image(systemName: "chevron.down")
-                                                    .font(.caption)
-                                            }
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 4)
-                                            .background(
-                                                RoundedRectangle(cornerRadius: 6)
-                                                    .fill(Color(.controlBackgroundColor))
-                                            )
+                                            .labelsHidden()
+                                            .fixedSize()
                                         }
-                                        .fixedSize()
-                                        .disabled(!isEnhancementEnabled)
                                     }
                                 }
                             }
@@ -245,12 +187,6 @@ struct AudioTranscribeView: View {
                 .foregroundColor(.secondary)
         }
         .padding()
-        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-            Task {
-                await handleDroppedFile(providers)
-            }
-            return true
-        }
     }
     
     private var processingView: some View {
@@ -259,10 +195,6 @@ struct AudioTranscribeView: View {
                 .scaleEffect(0.8)
             Text(transcriptionManager.processingPhase.message)
                 .font(.headline)
-            Text(transcriptionManager.messageLog)
-                .font(.caption)
-                .foregroundColor(.secondary)
-                .multilineTextAlignment(.center)
         }
         .padding()
     }
@@ -284,16 +216,78 @@ struct AudioTranscribeView: View {
         }
     }
     
-    private func handleDroppedFile(_ providers: [NSItemProvider]) async {
+    private func handleDroppedFile(_ providers: [NSItemProvider]) {
         guard let provider = providers.first else { return }
         
-        if let item = try? await provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier),
-           let url = item as? URL {
-            Task { @MainActor in
-                selectedAudioURL = url
-                isAudioFileSelected = true
+        // List of type identifiers to try
+        let typeIdentifiers = [
+            UTType.fileURL.identifier,
+            UTType.audio.identifier,
+            UTType.movie.identifier,
+            UTType.data.identifier,
+            "public.file-url"
+        ]
+        
+        // Try each type identifier
+        for typeIdentifier in typeIdentifiers {
+            if provider.hasItemConformingToTypeIdentifier(typeIdentifier) {
+                provider.loadItem(forTypeIdentifier: typeIdentifier, options: nil) { (item, error) in
+                    if let error = error {
+                        print("Error loading dropped file with type \(typeIdentifier): \(error)")
+                        return
+                    }
+                    
+                    var fileURL: URL?
+                    
+                    if let url = item as? URL {
+                        fileURL = url
+                    } else if let data = item as? Data {
+                        // Try to create URL from data
+                        if let url = URL(dataRepresentation: data, relativeTo: nil) {
+                            fileURL = url
+                        } else if let urlString = String(data: data, encoding: .utf8),
+                                  let url = URL(string: urlString) {
+                            fileURL = url
+                        }
+                    } else if let urlString = item as? String {
+                        fileURL = URL(string: urlString)
+                    }
+                    
+                    if let finalURL = fileURL {
+                        DispatchQueue.main.async {
+                            self.validateAndSetAudioFile(finalURL)
+                        }
+                        return
+                    }
+                }
+                break // Stop trying other types once we find a compatible one
             }
         }
+    }
+    
+    private func validateAndSetAudioFile(_ url: URL) {
+        print("Attempting to validate file: \(url.path)")
+        
+        // Check if file exists
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            print("File does not exist at path: \(url.path)")
+            return
+        }
+        
+        // Try to access security scoped resource
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessing {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+        
+        // Validate file type
+        guard SupportedMedia.isSupported(url: url) else { return }
+        
+        print("File validated successfully: \(url.lastPathComponent)")
+        selectedAudioURL = url
+        isAudioFileSelected = true
     }
     
     private func formatDuration(_ duration: TimeInterval) -> String {
@@ -301,4 +295,4 @@ struct AudioTranscribeView: View {
         let seconds = Int(duration) % 60
         return String(format: "%d:%02d", minutes, seconds)
     }
-} 
+}

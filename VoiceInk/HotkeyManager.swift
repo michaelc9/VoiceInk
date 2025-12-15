@@ -6,6 +6,9 @@ import AppKit
 extension KeyboardShortcuts.Name {
     static let toggleMiniRecorder = Self("toggleMiniRecorder")
     static let toggleMiniRecorder2 = Self("toggleMiniRecorder2")
+    static let pasteLastTranscription = Self("pasteLastTranscription")
+    static let pasteLastEnhancement = Self("pasteLastEnhancement")
+    static let retryLastTranscription = Self("retryLastTranscription")
 }
 
 @MainActor
@@ -18,22 +21,45 @@ class HotkeyManager: ObservableObject {
     }
     @Published var selectedHotkey2: HotkeyOption {
         didSet {
+            if selectedHotkey2 == .none {
+                KeyboardShortcuts.setShortcut(nil, for: .toggleMiniRecorder2)
+            }
             UserDefaults.standard.set(selectedHotkey2.rawValue, forKey: "selectedHotkey2")
             setupHotkeyMonitoring()
+        }
+    }
+    @Published var isMiddleClickToggleEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(isMiddleClickToggleEnabled, forKey: "isMiddleClickToggleEnabled")
+            setupHotkeyMonitoring()
+        }
+    }
+    @Published var middleClickActivationDelay: Int {
+        didSet {
+            UserDefaults.standard.set(middleClickActivationDelay, forKey: "middleClickActivationDelay")
         }
     }
     
     private var whisperState: WhisperState
     private var miniRecorderShortcutManager: MiniRecorderShortcutManager
     
+    // MARK: - Helper Properties
+    private var canProcessHotkeyAction: Bool {
+        whisperState.recordingState != .transcribing && whisperState.recordingState != .enhancing && whisperState.recordingState != .busy
+    }
+    
     // NSEvent monitoring for modifier keys
     private var globalEventMonitor: Any?
     private var localEventMonitor: Any?
     
+    // Middle-click event monitoring
+    private var middleClickMonitors: [Any?] = []
+    private var middleClickTask: Task<Void, Never>?
+    
     // Key state tracking
     private var currentKeyState = false
     private var keyPressStartTime: Date?
-    private let briefPressThreshold = 1.0 // 1 second threshold for brief press
+    private let briefPressThreshold = 1.7
     private var isHandsFreeMode = false
     
     // Debounce for Fn key
@@ -91,30 +117,41 @@ class HotkeyManager: ObservableObject {
     }
     
     init(whisperState: WhisperState) {
-        // One-time migration from legacy single-hotkey settings
-        if UserDefaults.standard.object(forKey: "didMigrateHotkeys_v2") == nil {
-            // If legacy push-to-talk modifier key was enabled, carry it over
-            if UserDefaults.standard.bool(forKey: "isPushToTalkEnabled"),
-               let legacyRaw = UserDefaults.standard.string(forKey: "pushToTalkKey"),
-               let legacyKey = HotkeyOption(rawValue: legacyRaw) {
-                UserDefaults.standard.set(legacyKey.rawValue, forKey: "selectedHotkey1")
-            }
-            // If a custom shortcut existed, mark hotkey-1 as custom (shortcut itself already persisted)
-            if KeyboardShortcuts.getShortcut(for: .toggleMiniRecorder) != nil {
-                UserDefaults.standard.set(HotkeyOption.custom.rawValue, forKey: "selectedHotkey1")
-            }
-            // Leave second hotkey as .none
-            UserDefaults.standard.set(true, forKey: "didMigrateHotkeys_v2")
-        }
-        // ---- normal initialisation ----
         self.selectedHotkey1 = HotkeyOption(rawValue: UserDefaults.standard.string(forKey: "selectedHotkey1") ?? "") ?? .rightCommand
         self.selectedHotkey2 = HotkeyOption(rawValue: UserDefaults.standard.string(forKey: "selectedHotkey2") ?? "") ?? .none
+        
+        self.isMiddleClickToggleEnabled = UserDefaults.standard.bool(forKey: "isMiddleClickToggleEnabled")
+        let storedDelay = UserDefaults.standard.integer(forKey: "middleClickActivationDelay")
+        self.middleClickActivationDelay = storedDelay > 0 ? storedDelay : 200
+        
         self.whisperState = whisperState
         self.miniRecorderShortcutManager = MiniRecorderShortcutManager(whisperState: whisperState)
-    }
-    
-    func startHotkeyMonitoring() {
-        setupHotkeyMonitoring()
+
+        KeyboardShortcuts.onKeyUp(for: .pasteLastTranscription) { [weak self] in
+            guard let self = self else { return }
+            Task { @MainActor in
+                LastTranscriptionService.pasteLastTranscription(from: self.whisperState.modelContext)
+            }
+        }
+
+        KeyboardShortcuts.onKeyUp(for: .pasteLastEnhancement) { [weak self] in
+            guard let self = self else { return }
+            Task { @MainActor in
+                LastTranscriptionService.pasteLastEnhancement(from: self.whisperState.modelContext)
+            }
+        }
+
+        KeyboardShortcuts.onKeyUp(for: .retryLastTranscription) { [weak self] in
+            guard let self = self else { return }
+            Task { @MainActor in
+                LastTranscriptionService.retryLastTranscription(from: self.whisperState.modelContext, whisperState: self.whisperState)
+            }
+        }
+        
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            self.setupHotkeyMonitoring()
+        }
     }
     
     private func setupHotkeyMonitoring() {
@@ -122,6 +159,7 @@ class HotkeyManager: ObservableObject {
         
         setupModifierKeyMonitoring()
         setupCustomShortcutMonitoring()
+        setupMiddleClickMonitoring()
     }
     
     private func setupModifierKeyMonitoring() {
@@ -142,6 +180,40 @@ class HotkeyManager: ObservableObject {
             }
             return event
         }
+    }
+    
+    private func setupMiddleClickMonitoring() {
+        guard isMiddleClickToggleEnabled else { return }
+
+        // Mouse Down
+        let downMonitor = NSEvent.addGlobalMonitorForEvents(matching: .otherMouseDown) { [weak self] event in
+            guard let self = self, event.buttonNumber == 2 else { return }
+
+            self.middleClickTask?.cancel()
+            self.middleClickTask = Task {
+                do {
+                    let delay = UInt64(self.middleClickActivationDelay) * 1_000_000 // ms to ns
+                    try await Task.sleep(nanoseconds: delay)
+                    
+                    guard self.isMiddleClickToggleEnabled, !Task.isCancelled else { return }
+                    
+                    Task { @MainActor in
+                        guard self.canProcessHotkeyAction else { return }
+                        await self.whisperState.handleToggleMiniRecorder()
+                    }
+                } catch {
+                    // Cancelled
+                }
+            }
+        }
+
+        // Mouse Up
+        let upMonitor = NSEvent.addGlobalMonitorForEvents(matching: .otherMouseUp) { [weak self] event in
+            guard let self = self, event.buttonNumber == 2 else { return }
+            self.middleClickTask?.cancel()
+        }
+
+        middleClickMonitors = [downMonitor, upMonitor]
     }
     
     private func setupCustomShortcutMonitoring() {
@@ -175,6 +247,14 @@ class HotkeyManager: ObservableObject {
             NSEvent.removeMonitor(monitor)
             localEventMonitor = nil
         }
+        
+        for monitor in middleClickMonitors {
+            if let monitor = monitor {
+                NSEvent.removeMonitor(monitor)
+            }
+        }
+        middleClickMonitors = []
+        middleClickTask?.cancel()
         
         resetKeyStates()
     }
@@ -219,9 +299,7 @@ class HotkeyManager: ObservableObject {
             fnDebounceTask = Task { [pendingState = isKeyPressed] in
                 try? await Task.sleep(nanoseconds: 75_000_000) // 75ms
                 if pendingFnKeyState == pendingState {
-                    await MainActor.run {
-                        self.processKeyPress(isKeyPressed: pendingState)
-                    }
+                    await self.processKeyPress(isKeyPressed: pendingState)
                 }
             }
             return
@@ -232,48 +310,42 @@ class HotkeyManager: ObservableObject {
         case .custom, .none:
             return // Should not reach here
         }
-        
-        processKeyPress(isKeyPressed: isKeyPressed)
+
+        await processKeyPress(isKeyPressed: isKeyPressed)
     }
     
-    private func processKeyPress(isKeyPressed: Bool) {
+    private func processKeyPress(isKeyPressed: Bool) async {
         guard isKeyPressed != currentKeyState else { return }
         currentKeyState = isKeyPressed
-        
+
         if isKeyPressed {
             keyPressStartTime = Date()
-            
+
             if isHandsFreeMode {
                 isHandsFreeMode = false
-                Task { @MainActor in
-                    guard !whisperState.isTranscribing && !whisperState.isProcessing else { return }
-                    await whisperState.handleToggleMiniRecorder()
-                }
+                guard canProcessHotkeyAction else { return }
+                await whisperState.handleToggleMiniRecorder()
                 return
             }
-            
+
             if !whisperState.isMiniRecorderVisible {
-                Task { @MainActor in
-                    guard !whisperState.isTranscribing && !whisperState.isProcessing else { return }
-                    await whisperState.handleToggleMiniRecorder()
-                }
+                guard canProcessHotkeyAction else { return }
+                await whisperState.handleToggleMiniRecorder()
             }
         } else {
             let now = Date()
-            
+
             if let startTime = keyPressStartTime {
                 let pressDuration = now.timeIntervalSince(startTime)
-                
+
                 if pressDuration < briefPressThreshold {
                     isHandsFreeMode = true
                 } else {
-                    Task { @MainActor in
-                        guard !whisperState.isTranscribing && !whisperState.isProcessing else { return }
-                        await whisperState.handleToggleMiniRecorder()
-                    }
+                    guard canProcessHotkeyAction else { return }
+                    await whisperState.handleToggleMiniRecorder()
                 }
             }
-            
+
             keyPressStartTime = nil
         }
     }
@@ -291,13 +363,13 @@ class HotkeyManager: ObservableObject {
         
         if isShortcutHandsFreeMode {
             isShortcutHandsFreeMode = false
-            guard !whisperState.isTranscribing && !whisperState.isProcessing else { return }
+            guard canProcessHotkeyAction else { return }
             await whisperState.handleToggleMiniRecorder()
             return
         }
         
         if !whisperState.isMiniRecorderVisible {
-            guard !whisperState.isTranscribing && !whisperState.isProcessing else { return }
+            guard canProcessHotkeyAction else { return }
             await whisperState.handleToggleMiniRecorder()
         }
     }
@@ -314,7 +386,7 @@ class HotkeyManager: ObservableObject {
             if pressDuration < briefPressThreshold {
                 isShortcutHandsFreeMode = true
             } else {
-                guard !whisperState.isTranscribing && !whisperState.isProcessing else { return }
+                guard canProcessHotkeyAction else { return }
                 await whisperState.handleToggleMiniRecorder()
             }
         }
@@ -342,5 +414,3 @@ class HotkeyManager: ObservableObject {
         }
     }
 }
-
-
