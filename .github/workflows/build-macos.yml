@@ -1,0 +1,250 @@
+name: Build macOS App
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Select Xcode version
+      run: sudo xcode-select -s /Applications/Xcode_16.2.app/Contents/Developer
+
+    - name: List project structure
+      run: |
+        echo "Repository contents:"
+        ls -la
+        echo "Looking for Xcode project:"
+        find . -name "*.xcodeproj" -o -name "*.xcworkspace"
+
+    - name: Fix Zip package URL
+      run: |
+        # Fix the incorrect Zip package URL in project.pbxproj
+        if [ -f "VoiceInk.xcodeproj/project.pbxproj" ]; then
+          sed -i '' 's|https://github.com/marmelroy/Zip?tab=readme-ov-file|https://github.com/marmelroy/Zip|g' VoiceInk.xcodeproj/project.pbxproj
+          echo "Fixed Zip package URL"
+        fi
+
+    - name: Check for whisper.cpp dependency
+      run: |
+        echo "Checking for whisper.cpp..."
+        if [ -d "whisper.cpp" ]; then
+          echo "Found whisper.cpp directory"
+          ls -la whisper.cpp/
+        else
+          echo "whisper.cpp not found, cloning..."
+          git clone https://github.com/ggerganov/whisper.cpp.git
+        fi
+
+    - name: Build whisper.cpp framework
+      run: |
+        echo "Current working directory:"
+        pwd
+        echo "Building whisper.cpp for Apple platforms..."
+
+        # Create the expected XCFramework directory structure that Xcode is looking for
+        mkdir -p whisper.cpp/build-apple/whisper.xcframework/macos-arm64_x86_64
+
+        cd whisper.cpp
+
+        # Build for macOS (x86_64 and arm64) - Force static library
+        cmake -B build-temp \
+              -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+              -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DWHISPER_BUILD_TESTS=OFF \
+              -DWHISPER_BUILD_EXAMPLES=OFF \
+              -DBUILD_SHARED_LIBS=OFF
+
+        cmake --build build-temp --config Release
+
+        # Check what was actually built
+        echo "Listing build output:"
+        find build-temp -name "*whisper*" -type f
+        find build-temp -name "*.a" -type f
+        find build-temp -name "*.dylib" -type f
+
+        # Find and copy the correct library file
+        WHISPER_LIB=$(find build-temp -name "*whisper*.a" | head -1)
+        if [ -z "$WHISPER_LIB" ]; then
+          # If no .a file, try .dylib
+          WHISPER_LIB=$(find build-temp -name "*whisper*.dylib" | head -1)
+          if [ -n "$WHISPER_LIB" ]; then
+            echo "Using dylib: $WHISPER_LIB"
+            cp "$WHISPER_LIB" build-apple/whisper.xcframework/macos-arm64_x86_64/libwhisper.dylib
+            LIB_PATH="libwhisper.dylib"
+          else
+            echo "ERROR: No whisper library found!"
+            exit 1
+          fi
+        else
+          echo "Using static library: $WHISPER_LIB"
+          cp "$WHISPER_LIB" build-apple/whisper.xcframework/macos-arm64_x86_64/libwhisper.a
+          LIB_PATH="libwhisper.a"
+        fi
+
+        # Create Info.plist for XCFramework
+        cat > build-apple/whisper.xcframework/Info.plist << EOF
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+            <key>AvailableLibraries</key>
+            <array>
+                <dict>
+                    <key>LibraryIdentifier</key>
+                    <string>macos-arm64_x86_64</string>
+                    <key>LibraryPath</key>
+                    <string>$LIB_PATH</string>
+                    <key>SupportedArchitectures</key>
+                    <array>
+                        <string>arm64</string>
+                        <string>x86_64</string>
+                    </array>
+                    <key>SupportedPlatform</key>
+                    <string>macos</string>
+                </dict>
+            </array>
+            <key>CFBundlePackageType</key>
+            <string>XFWK</string>
+            <key>XCFrameworkFormatVersion</key>
+            <string>1.0</string>
+        </dict>
+        </plist>
+        EOF
+
+        echo "Whisper.cpp framework built successfully"
+        echo "XCFramework location: $(pwd)/build-apple/whisper.xcframework"
+        ls -la build-apple/whisper.xcframework/
+        ls -la build-apple/whisper.xcframework/macos-arm64_x86_64/
+
+        # Verify the expected path exists
+        cd ..
+        echo "Verifying expected path from project root:"
+        echo "Expected: $(pwd)/whisper.cpp/build-apple/whisper.xcframework"
+        if [ -d "whisper.cpp/build-apple/whisper.xcframework" ]; then
+          echo "✅ XCFramework found at expected location"
+          ls -la whisper.cpp/build-apple/whisper.xcframework/
+        else
+          echo "❌ XCFramework NOT found at expected location"
+          find . -name "whisper.xcframework" -type d
+        fi
+
+    - name: Install create-dmg
+      run: brew install create-dmg
+
+    - name: Resolve dependencies
+      run: xcodebuild -resolvePackageDependencies -project VoiceInk.xcodeproj
+
+    - name: List available schemes
+      run: xcodebuild -project VoiceInk.xcodeproj -list
+
+    - name: Build VoiceInk (with code signing disabled)
+      run: |
+        xcodebuild -project VoiceInk.xcodeproj \
+                   -scheme VoiceInk \
+                   -configuration Release \
+                   -derivedDataPath build/ \
+                   CODE_SIGN_IDENTITY="" \
+                   CODE_SIGNING_REQUIRED=NO \
+                   CODE_SIGNING_ALLOWED=NO \
+                   build
+
+    - name: Find built app
+      run: |
+        echo "Looking for built app:"
+        find build/ -name "*.app" -type d || echo "No .app found"
+        echo "Complete build directory structure:"
+        find build/ -type d | head -20
+
+    - name: Archive VoiceInk (with code signing disabled)
+      run: |
+        xcodebuild -project VoiceInk.xcodeproj \
+                   -scheme VoiceInk \
+                   -configuration Release \
+                   -derivedDataPath build/ \
+                   -archivePath build/VoiceInk.xcarchive \
+                   CODE_SIGN_IDENTITY="" \
+                   CODE_SIGNING_REQUIRED=NO \
+                   CODE_SIGNING_ALLOWED=NO \
+                   archive
+
+    - name: Check archive contents
+      run: |
+        echo "Archive contents:"
+        find build/VoiceInk.xcarchive -name "*.app" -type d || echo "No .app in archive"
+        ls -la build/VoiceInk.xcarchive/Products/ || echo "No Products directory"
+
+    - name: Export or Copy App
+      run: |
+        mkdir -p build/export
+
+        # Try to find the app in the archive
+        APP_IN_ARCHIVE=$(find build/VoiceInk.xcarchive -name "VoiceInk.app" -type d | head -1)
+
+        if [ -n "$APP_IN_ARCHIVE" ] && [ -d "$APP_IN_ARCHIVE" ]; then
+          echo "Found app in archive at: $APP_IN_ARCHIVE"
+          cp -R "$APP_IN_ARCHIVE" build/export/
+        else
+          echo "App not found in archive, looking in build directory"
+          APP_IN_BUILD=$(find build/ -name "VoiceInk.app" -type d | grep -v xcarchive | head -1)
+          if [ -n "$APP_IN_BUILD" ] && [ -d "$APP_IN_BUILD" ]; then
+            echo "Found app in build at: $APP_IN_BUILD"
+            cp -R "$APP_IN_BUILD" build/export/
+          else
+            echo "ERROR: Could not find VoiceInk.app anywhere"
+            echo "All .app files found:"
+            find build/ -name "*.app" -type d
+            exit 1
+          fi
+        fi
+
+    - name: Verify app copy
+      run: |
+        if [ -d "build/export/VoiceInk.app" ]; then
+          echo "Successfully copied app to build/export/"
+          ls -la build/export/VoiceInk.app/Contents/
+        else
+          echo "ERROR: App not found in export directory"
+          ls -la build/export/
+          exit 1
+        fi
+
+    - name: Create DMG
+      run: |
+        APP_PATH="build/export/VoiceInk.app"
+
+        create-dmg \
+          --volname "VoiceInk" \
+          --window-pos 200 120 \
+          --window-size 800 400 \
+          --icon-size 100 \
+          --icon "VoiceInk.app" 200 190 \
+          --hide-extension "VoiceInk.app" \
+          --app-drop-link 600 185 \
+          "VoiceInk.dmg" \
+          "$APP_PATH" || {
+            echo "create-dmg failed, creating simple DMG"
+            hdiutil create -volname "VoiceInk" -srcfolder "$APP_PATH" -ov -format UDZO "VoiceInk.dmg"
+          }
+
+    - name: Upload DMG
+      uses: actions/upload-artifact@v4
+      with:
+        name: VoiceInk-DMG
+        path: VoiceInk.dmg
+
+    - name: Upload App Bundle
+      uses: actions/upload-artifact@v4
+      with:
+        name: VoiceInk-App
+        path: build/export/VoiceInk.app
